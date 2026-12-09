@@ -1,0 +1,31 @@
+name: Build iOS IPA
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build native SwiftUI app
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          APP="Payload/NativeValidation.app"
+          mkdir -p "$APP"
+          xcrun --sdk iphoneos swiftc -parse-as-library -O -target arm64-apple-ios17.0 -sdk "$SDK" Sources/NativeValidation.swift -o "$APP/NativeValidation"
+          cp Info.plist "$APP/Info.plist"
+          plutil -lint "$APP/Info.plist"
+          file "$APP/NativeValidation"
+          codesign --force --sign - "$APP"
+          zip -qr NativeValidation.ipa Payload
+          unzip -t NativeValidation.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NativeValidation-IPA
+          path: NativeValidation.ipa
+          retention-days: 3
