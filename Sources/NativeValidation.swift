@@ -15,7 +15,8 @@ struct ContentView: View {
             Form {
                 Section("Aplicativo nativo") {
                     Label("SwiftUI • iOS", systemImage: "checkmark.seal")
-                    LabeledContent("Versão", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0")
+                    Label("Atualização 1.1", systemImage: "arrow.triangle.2.circlepath")
+                    LabeledContent("Versão", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.1")
                 }
                 Section("Armazenamento local") {
                     LabeledContent("Contador", value: String(counter))
