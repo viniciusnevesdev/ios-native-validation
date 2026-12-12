@@ -11,13 +11,38 @@ struct ExportDocument: FileDocument {
 }
 struct PilotView: View {
     @State private var engine=Engine()
-    @State private var editing=false, compare=false, dark=false, showImpact=false, exporting=false, showFeedback=false
-    @State private var screen="home", selection="home.save", property="radius", scope=Scope.token
-    @State private var number=14.0, hex="#3478F6", link="", search="", message="", feedback="", category="organização"
+    @State private var editing=false
+    @State private var compare=false
+    @State private var dark=false
+    @State private var showImpact=false
+    @State private var exporting=false
+    @State private var showFeedback=false
+    @State private var screen="home"
+    @State private var selection="home.save"
+    @State private var property="radius"
+    @State private var scope=Scope.token
+    @State private var number=14.0
+    @State private var hex="#3478F6"
+    @State private var link=""
+    @State private var search=""
+    @State private var message=""
+    @State private var feedback=""
+    @State private var category="organização"
     @State private var candidate: Engine? = nil
-    @State private var catalogOpen=false, catalogQuery="", catalogType="all", catalogSelection="", newID="", tokenLabel="", tokenType="dimension", tokenValue="8", tokenMode="default"
-    @State private var document=ExportDocument(data:Data()), exportType=UTType.zip, exportName="Edit_IPA"
-    @State private var iconQuery="", mergeTarget=""
+    @State private var catalogOpen=false
+    @State private var catalogQuery=""
+    @State private var catalogType="all"
+    @State private var catalogSelection=""
+    @State private var newID=""
+    @State private var tokenLabel=""
+    @State private var tokenType="dimension"
+    @State private var tokenValue="8"
+    @State private var tokenMode="default"
+    @State private var document=ExportDocument(data:Data())
+    @State private var exportType=UTType.zip
+    @State private var exportName="Edit_IPA"
+    @State private var iconQuery=""
+    @State private var mergeTarget=""
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var status="Nenhuma ação real executada."
     @ScaledMetric(relativeTo: .body) private var scaledFont=17.0
