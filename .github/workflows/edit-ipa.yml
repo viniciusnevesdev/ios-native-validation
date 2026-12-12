@@ -35,16 +35,24 @@ jobs:
           file "$APP/Edit_IPA" | tee ci-evidence/architecture.txt
           plutil -lint "$APP/Info.plist"
           shasum -a 256 ci-evidence/Edit_IPA-test-unsigned.ipa > ci-evidence/sha256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Edit_IPA-device
+          path: |
+            Edit_IPA_build_kit/ci-evidence/Edit_IPA-test-unsigned.ipa
+            Edit_IPA_build_kit/ci-evidence/sha256.txt
+          retention-days: 7
       - name: Build simulator
         run: |
           set -euo pipefail
           mkdir -p ci-evidence
           xcodebuild -project Edit_IPA.xcodeproj -scheme Edit_IPA -configuration Debug -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/editipa-sim" CODE_SIGNING_ALLOWED=NO build 2>&1 | tee ci-evidence/sim-build.log
       - name: Launch and capture on iPhone simulator
+        timeout-minutes: 10
         run: |
           set -euo pipefail
           xcrun simctl list devices available -j > ci-evidence/simulators.json
-          ID=$(python3 -c 'import json; d=json.load(open("ci-evidence/simulators.json"))["devices"]; print(next(x["udid"] for k,v in sorted(d.items(),reverse=True) if "iOS" in k for x in v if x["name"].startswith("iPhone") and x.get("isAvailable")))')
+          ID=$(python3 -c 'import json; d=json.load(open("ci-evidence/simulators.json"))["devices"]; print(next(x["udid"] for k,v in sorted(d.items(),reverse=True) if "iOS" in k for x in v if x["name"] == "iPhone 17" and x.get("isAvailable")))')
           echo "$ID" > ci-evidence/simulator-id.txt
           xcrun simctl boot "$ID" || true
           xcrun simctl bootstatus "$ID" -b
@@ -52,10 +60,10 @@ jobs:
           xcrun simctl ui "$ID" appearance light
           xcrun simctl launch "$ID" local.edit-ipa.pilot | tee ci-evidence/launch.txt
           sleep 4
-          xcrun simctl io "$ID" screenshot ci-evidence/light.png
+          xcrun simctl io "$ID" screenshot --display=1 ci-evidence/light.png
           xcrun simctl ui "$ID" appearance dark
           sleep 2
-          xcrun simctl io "$ID" screenshot ci-evidence/dark.png
+          xcrun simctl io "$ID" screenshot --display=1 ci-evidence/dark.png
           xcrun simctl terminate "$ID" local.edit-ipa.pilot
       - uses: actions/upload-artifact@v4
         if: always()
