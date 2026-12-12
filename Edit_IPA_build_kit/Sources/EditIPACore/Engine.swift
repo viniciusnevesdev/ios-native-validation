@@ -51,11 +51,11 @@ public struct Engine: Codable {
     public let baseline: Snapshot
     public private(set) var current: Snapshot
     public private(set) var past: [Frame] = [], future: [Frame] = []
-    public static let baselineId = "edit-ipa-pilot-baseline-003"
+    public static let baselineId = "edit-ipa-pilot-baseline-004"
     public static let appId = "edit-ipa.pilot"
-    public static let appVersion = "0.4.0"
+    public static let appVersion = "0.5.0"
     public init() { let s = Self.fixture(); baseline = s; current = s }
-    public static func fixture() -> Snapshot {
+    private static func legacyFixture() -> Snapshot {
         var tokens: [String:Token] = [
             "palette.blue": .init(type:"color",label:"Azul",default:.init(value:.string("#3478F6")),modes:["dark":.init(value:.string("#75A7FF"))]),
             "color.action.primary": .init(type:"color",label:"Ação primária",default:.init(ref:"palette.blue")),
@@ -84,6 +84,79 @@ public struct Engine: Codable {
         registry.components["button"]?.properties["order"] = .init(type:"number",binding:.init(value:.number(0)))
         return Snapshot(tokens:tokens,registry:registry,overrides:[])
     }
+    public static func fixture() -> Snapshot {
+        var s=legacyFixture()
+        func token(_ id:String,_ type:String,_ label:String,_ value:JSON,_ dark:JSON?=nil) {
+            s.tokens[id] = .init(type:type,label:label,default:.init(value:value),modes:dark.map{["dark":.init(value:$0)]})
+        }
+        token("canvas.surface","color","Superfície do canvas",.string("#F0F3F8"),.string("#131B29"))
+        token("canvas.card","color","Fundo dos cartões",.string("#FFFFFF"),.string("#253449"))
+        token("canvas.text","color","Texto dos cartões",.string("#182B45"),.string("#EDF4FF"))
+        token("canvas.radius","dimension","Raio dos cartões",.number(18))
+        token("canvas.spacing","dimension","Espaçamento do canvas",.number(12))
+        token("canvas.font","number","Fonte dos componentes",.number(17))
+        token("canvas.icon.size","dimension","Tamanho dos ícones",.number(20))
+        token("glass.tint","color","Tonalidade do vidro",.string("#B7C9E3"),.string("#607FA9"))
+        token("glass.opacity","number","Transparência do vidro",.number(0.22))
+        token("glass.blur","dimension","Desfoque da camada de luz",.number(14))
+        token("glass.edge","number","Brilho do contorno",.number(0.55))
+        token("glass.style","string","Material",.string("frosted"))
+        token("motion.duration","number","Duração do movimento",.number(280))
+        token("motion.curve","string","Curva do movimento",.string("easeInOut"))
+        token("nav.active","color","Aba ativa",.string("#2459AD"),.string("#A6C8FF"))
+        token("nav.inactive","color","Aba inativa",.string("#56647B"),.string("#AAB8CD"))
+        token("nav.height","number","Altura da navegação",.number(62))
+        func prop(_ type:String,_ ref:String)->Property { .init(type:type,binding:.init(ref:ref)) }
+        func direct(_ type:String,_ value:JSON)->Property { .init(type:type,binding:.init(value:value)) }
+        let common:[String:Property] = ["color":prop("color","canvas.card"),"text_color":prop("color","canvas.text"),"radius":prop("dimension","canvas.radius"),"spacing":prop("dimension","canvas.spacing"),"font_size":prop("number","canvas.font"),"icon_size":prop("dimension","canvas.icon.size"),"icon":direct("string",.string("none")),"animation_ms":prop("number","motion.duration"),"motion_curve":prop("string","motion.curve")]
+        func component(_ id:String,_ label:String,_ extra:[String:Property]=[:]) {
+            s.registry.components[id] = .init(label:label,properties:common.merging(extra){_,new in new})
+            s.registry.variants[id+".standard"] = .init(component:id,label:"Padrão",properties:[:])
+        }
+        component("panel","Cartão",["material":prop("string","glass.style"),"glass_opacity":prop("number","glass.opacity"),"glass_blur":prop("dimension","glass.blur"),"glass_edge":prop("number","glass.edge"),"glass_tint":prop("color","glass.tint")])
+        component("taskrow","Linha de tarefa",["order":direct("number",.number(0))])
+        component("header","Cabeçalho",["color":prop("color","canvas.surface")])
+        component("field","Campo de busca")
+        component("toggle","Preferência")
+        component("navigation","Barra inferior",["material":prop("string","glass.style"),"glass_opacity":prop("number","glass.opacity"),"glass_blur":prop("dimension","glass.blur"),"glass_edge":prop("number","glass.edge"),"glass_tint":prop("color","glass.tint"),"active_color":prop("color","nav.active"),"inactive_color":prop("color","nav.inactive"),"nav_height":prop("number","nav.height")])
+        s.registry.screens["items"] = .init(label:"Tarefas")
+        s.registry.screens["insights"] = .init(label:"Resumo")
+        func element(_ screen:String,_ key:String,_ component:String,_ label:String) {
+            s.registry.elements[screen+"."+key] = .init(screen:screen,component:component,variant:component+".standard",label:label)
+        }
+        for screen in ["home","items","insights","settings"] {
+            element(screen,"header","header","Cabeçalho")
+            element(screen,"nav","navigation","Barra inferior")
+        }
+        element("home","summary","panel","Resumo do dia")
+        element("home","task1","taskrow","Organizar projetos")
+        element("home","task2","taskrow","Revisar pendências")
+        element("items","search","field","Buscar tarefas")
+        element("items","task1","taskrow","Preparar atendimento")
+        element("items","task2","taskrow","Revisar agenda")
+        element("items","task3","taskrow","Organizar arquivos")
+        element("insights","progress","panel","Progresso semanal")
+        element("settings","preferences","toggle","Lembretes")
+        element("settings","appearance","panel","Aparência")
+        return s
+    }
+    // Migration keeps the old history intact, grafting each old snapshot onto the expanded fixture.
+    private static func upgraded(_ old:Snapshot) throws -> Snapshot {
+        let base=legacyFixture()
+        var new=fixture()
+        guard old.registry.elements == base.registry.elements,old.registry.screens == base.registry.screens,
+              Set(old.registry.components.keys)==Set(base.registry.components.keys),Set(old.registry.variants.keys)==Set(base.registry.variants.keys) else {throw EngineError.invalid("Sessão antiga incompatível")}
+        for key in base.tokens.keys {new.tokens.removeValue(forKey:key)}
+        for (key,value) in old.tokens {
+            guard new.tokens[key] == nil else {throw EngineError.invalid("Colisão de token durante migração: "+key)}
+            new.tokens[key]=value
+        }
+        for (key,value) in old.registry.components {new.registry.components[key]=value}
+        for (key,value) in old.registry.variants {new.registry.variants[key]=value}
+        new.overrides=old.overrides
+        try validate(new)
+        return new
+    }
     private static func valid(_ value: JSON, _ type: String) -> Bool {
         if type == "color", let s = value.text { return s.range(of:"^#[0-9A-Fa-f]{6}$",options:.regularExpression) != nil }
         if type == "dimension", let n = value.number { return n.isFinite && n >= 0 && n <= 32 }
@@ -93,6 +166,11 @@ public struct Engine: Codable {
     }
     private static func validProperty(_ p:String,_ v:JSON)->Bool {
         switch p {
+        case "glass_opacity", "glass_edge": return v.number.map{(0...1).contains($0)} ?? false
+        case "glass_blur": return v.number.map{(0...32).contains($0)} ?? false
+        case "icon_size": return v.number.map{(12...32).contains($0)} ?? false
+        case "nav_height": return v.number.map{(52...88).contains($0)} ?? false
+        case "motion_curve": return ["easeInOut","easeOut","linear","spring"].contains(v.text ?? "")
         case "font_size": return v.number.map{(12...32).contains($0)} ?? false
         case "font_weight": return ["regular","medium","semibold","bold"].contains(v.text ?? "")
         case "border_width": return v.number.map{(0...4).contains($0)} ?? false
@@ -189,7 +267,7 @@ public struct Engine: Codable {
     }
     public mutating func moveElement(_ id:String, offset:Int, mode:String = "light") throws {
         guard let screen=current.registry.elements[id]?.screen else {throw EngineError.invalid("Elemento inválido")}
-        var ids=orderedElements(screen:screen,mode:mode); guard let i=ids.firstIndex(of:id), abs(offset)==1, ids.indices.contains(i+offset) else {return}
+        guard let component=current.registry.elements[id]?.component, ["button","taskrow"].contains(component) else {throw EngineError.invalid("Região fixa")}; var ids=orderedElements(screen:screen,mode:mode).filter{current.registry.elements[$0]?.component == component}; guard let i=ids.firstIndex(of:id), abs(offset)==1, ids.indices.contains(i+offset) else {return}
         ids.swapAt(i,i+offset); var s=current
         for (n,key) in ids.enumerated() {s.overrides.removeAll{$0.scope == "element" && $0.target == key && $0.property == "order"}; s.overrides.append(.init(scope:"element",target:key,component:nil,variant:nil,property:"order",binding:.init(value:.number(Double(n)))))}
         try commit(s)
@@ -255,9 +333,38 @@ public struct Engine: Codable {
     public mutating func redo() { guard let frame=future.popLast() else{return}; past.append(frame); current=frame.snapshot }
     public func saved() throws -> Data { try JSONEncoder().encode(self) }
     public static func load(_ data: Data) throws -> Engine {
-        let e=try JSONDecoder().decode(Engine.self,from:data); guard e.baseline == fixture(), e.current == e.past.last?.snapshot ?? e.baseline else { throw EngineError.invalid("Baseline incompatível") }
-        var prev=e.baseline; for f in e.past+e.future.reversed() {try validate(f.snapshot); guard try diff(prev,f.snapshot) == f.transaction.changes else{throw EngineError.invalid("Histórico inconsistente")}; prev=f.snapshot}; return e
+        let e=try JSONDecoder().decode(Engine.self,from:data)
+        guard e.current == (e.past.last?.snapshot ?? e.baseline) else {throw EngineError.invalid("Histórico inconsistente")}
+        if e.baseline == legacyFixture() {
+            var previous=e.baseline
+            for frame in e.past+e.future.reversed() {
+                guard try diff(previous,frame.snapshot)==frame.transaction.changes else {throw EngineError.invalid("Histórico antigo inconsistente")}
+                previous=frame.snapshot
+            }
+            var result=Engine()
+            var last=result.baseline
+            var frames:[Frame]=[]
+            for frame in e.past+e.future.reversed() {
+                let upgraded=try upgraded(frame.snapshot)
+                let transaction=Transaction(id:frame.transaction.id,at:frame.transaction.at,changes:try diff(last,upgraded))
+                frames.append(.init(snapshot:upgraded,transaction:transaction))
+                last=upgraded
+            }
+            result.past=Array(frames.prefix(e.past.count))
+            result.future=Array(frames.dropFirst(e.past.count).reversed())
+            result.current=result.past.last?.snapshot ?? result.baseline
+            return result
+        }
+        guard e.baseline == fixture() else {throw EngineError.invalid("Baseline incompatível")}
+        var prev=e.baseline
+        for f in e.past+e.future.reversed() {
+            try validate(f.snapshot)
+            guard try diff(prev,f.snapshot) == f.transaction.changes else{throw EngineError.invalid("Histórico inconsistente")}
+            prev=f.snapshot
+        }
+        return e
     }
+
     public func baselineFiles() throws -> [String:Data] { try Engine().exportFiles() }
     public func exportFiles() throws -> [String:Data] {
         try Self.validate(current); let enc=JSONEncoder(); enc.outputFormatting=[.prettyPrinted,.sortedKeys,.withoutEscapingSlashes]

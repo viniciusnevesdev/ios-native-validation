@@ -12,6 +12,14 @@ struct ExportDocument: FileDocument {
 struct PilotView: View {
     @State private var engine=Engine()
     @State private var editing=true
+    @State private var expanded=false
+    @State private var demoModal=false
+    @State private var demoReminders=true
+    @State private var demoSearch=""
+    @State private var completedTasks:Set<String> = []
+    @State private var animatePreview=true
+    @State private var editorExpanded=false
+    @State private var catalogPresented=false
     @State private var compare=false
     @State private var dark=false
     @State private var showImpact=false
@@ -60,7 +68,7 @@ struct PilotView: View {
     private var propertyIDs:[String] {engine.current.registry.components[engine.current.registry.elements[selection]?.component ?? ""]?.properties.keys.sorted() ?? []}
     private var elements:[String] {active.orderedElements(screen:screen,mode:mode,original:compare)}
     private func title(_ id:String)->String {engine.current.registry.elements[id]?.label ?? id}
-    private func reload() { if let r=selected {number=r.value.number ?? 14;hex=r.value.text ?? "#3478F6"};link="";candidate=nil }
+    private func reload() { if !propertyIDs.contains(property) { property=propertyIDs.first ?? "radius" }; if let r=selected {number=r.value.number ?? 14;hex=r.value.text ?? "#3478F6"; if r.chain.isEmpty && scope == .token {scope = .element}};link="";candidate=nil }
     private func persist(_ next:Engine) { do {let data=try next.saved();UserDefaults.standard.set(data,forKey:storageKey);engine=next;reload()} catch {message=error.localizedDescription} }
     private func mutate(_ action:(inout Engine)throws->Void) {do {var copy=engine;try action(&copy);persist(copy)}catch{message=error.localizedDescription} }
     private func prepare() { do { var next=engine;let b:TokenBinding=link.isEmpty ? .init(value:["color","string"].contains(propertyType) ? .string(propertyType == "color" ? normalizedHex(hex):hex):.number(number)):.init(ref:link);try next.edit(element:selection,property:property,scope:scope,binding:b,mode:mode);candidate=next;showImpact=true } catch {message=error.localizedDescription} }
@@ -69,81 +77,292 @@ struct PilotView: View {
     private func exportFeedback(){let value=["schemaVersion":"1.0.0","id":UUID().uuidString,"appId":Engine.appId,"appVersion":Engine.appVersion,"platform":"ios","screen":screen,"element":selection,"property":property,"category":category,"description":feedback,"at":ISO8601DateFormatter().string(from:Date())];do{let data=try JSONEncoder().encode(value);document=ExportDocument(data:data);exportType = .json;exportName="Edit_IPA-avaliacao";showFeedback=false;exporting=true}catch{message=error.localizedDescription}}
     private func rgb(_ hex:String)->(Double,Double,Double){let n=UInt32(hex.dropFirst(),radix:16) ?? 0x3478F6;return(Double((n>>16)&255)/255,Double((n>>8)&255)/255,Double(n&255)/255)}
     private func foreground(_ rgb:(Double,Double,Double))->Color{func f(_ n:Double)->Double{n<=0.04045 ? n/12.92:pow((n+0.055)/1.055,2.4)};let l=0.2126*f(rgb.0)+0.7152*f(rgb.1)+0.0722*f(rgb.2);return l>0.179 ? .black:.white}
-    private func sample(_ id:String)->some View {let source=active;let h=(try? source.resolution(id,"color",mode:mode,original:compare).value.text) ?? "#3478F6";let r=(try? source.resolution(id,"radius",mode:mode,original:compare).value.number) ?? 14;let s=(try? source.resolution(id,"spacing",mode:mode,original:compare).value.number) ?? 10;let c=rgb(h);let fs=resolvedNumber(id,"font_size",17);let bw=resolvedNumber(id,"border_width",0);let sr=resolvedNumber(id,"shadow_radius",0);let opacity=resolvedNumber(id,"opacity",1);let bc=rgb(resolvedText(id,"border_color","#FFFFFF"));let weight:Font.Weight = ["regular":.regular,"medium":.medium,"semibold":.semibold,"bold":.bold][resolvedText(id,"font_weight","semibold")] ?? .semibold;let icon=resolvedText(id,"icon","none");let gradient=resolvedText(id,"gradient","none");let material=resolvedText(id,"material","solid");let duration=resolvedNumber(id,"animation_ms",0);let base=Color(red:c.0,green:c.1,blue:c.2);return Button{if editing {selection=id;reload();inspectorOpen=true}else{status="Ação de demonstração: \(title(id))"}} label:{HStack{if icon != "none"{Image(icon).resizable().scaledToFit().frame(width:16,height:16)};Text(title(id))}.font(.system(size:CGFloat(fs * scaledFont / 17),weight:weight)).frame(maxWidth:.infinity,minHeight:44).padding(CGFloat(s)).foregroundStyle(foreground(c)).background { ZStack { if material == "frosted" && !reduceTransparency { RoundedRectangle(cornerRadius:CGFloat(r)).fill(.ultraThinMaterial) }; RoundedRectangle(cornerRadius:CGFloat(r)).fill(base.opacity(material == "frosted" && !reduceTransparency ? 0.92:1)); if gradient == "soft" { RoundedRectangle(cornerRadius:CGFloat(r)).fill(LinearGradient(colors:[.white.opacity(0.06),.clear,.black.opacity(0.06)],startPoint:.top,endPoint:.bottom)) } } }.overlay{RoundedRectangle(cornerRadius:CGFloat(r)).strokeBorder(Color(red:bc.0,green:bc.1,blue:bc.2),lineWidth:CGFloat(bw))}.opacity(opacity).shadow(radius:CGFloat(sr)).animation(reduceMotion ? nil : .easeInOut(duration:duration/1000),value:source.current).overlay{if editing && selection==id{RoundedRectangle(cornerRadius:CGFloat(r)).strokeBorder(Color.primary,lineWidth:2)}}}.buttonStyle(.plain).accessibilityAddTraits(editing && selection==id ? .isSelected:[])}
+    private func sample(_ id:String)->some View {let source=active;let h=(try? source.resolution(id,"color",mode:mode,original:compare).value.text) ?? "#3478F6";let r=(try? source.resolution(id,"radius",mode:mode,original:compare).value.number) ?? 14;let s=(try? source.resolution(id,"spacing",mode:mode,original:compare).value.number) ?? 10;let c=rgb(h);let fs=resolvedNumber(id,"font_size",17);let bw=resolvedNumber(id,"border_width",0);let sr=resolvedNumber(id,"shadow_radius",0);let opacity=resolvedNumber(id,"opacity",1);let bc=rgb(resolvedText(id,"border_color","#FFFFFF"));let weight:Font.Weight = ["regular":.regular,"medium":.medium,"semibold":.semibold,"bold":.bold][resolvedText(id,"font_weight","semibold")] ?? .semibold;let icon=resolvedText(id,"icon","none");let gradient=resolvedText(id,"gradient","none");let material=resolvedText(id,"material","solid");let duration=resolvedNumber(id,"animation_ms",0);let base=Color(red:c.0,green:c.1,blue:c.2);return Button{if editing {selection=id;reload();inspectorOpen=true}else{withAnimation(motion(id)){demoModal = id != "home.cancel"};status="Ação de demonstração: \(title(id))"}} label:{HStack{if icon != "none"{Image(icon).resizable().scaledToFit().frame(width:16,height:16)};Text(title(id))}.font(.system(size:CGFloat(fs * scaledFont / 17),weight:weight)).frame(maxWidth:.infinity,minHeight:44).padding(CGFloat(s)).foregroundStyle(foreground(c)).background { ZStack { if material == "frosted" && !reduceTransparency { RoundedRectangle(cornerRadius:CGFloat(r)).fill(.ultraThinMaterial) }; RoundedRectangle(cornerRadius:CGFloat(r)).fill(base.opacity(material == "frosted" && !reduceTransparency ? 0.92:1)); if gradient == "soft" { RoundedRectangle(cornerRadius:CGFloat(r)).fill(LinearGradient(colors:[.white.opacity(0.06),.clear,.black.opacity(0.06)],startPoint:.top,endPoint:.bottom)) } } }.overlay{RoundedRectangle(cornerRadius:CGFloat(r)).strokeBorder(Color(red:bc.0,green:bc.1,blue:bc.2),lineWidth:CGFloat(bw))}.opacity(opacity).shadow(radius:CGFloat(sr)).animation(reduceMotion ? nil : .easeInOut(duration:duration/1000),value:source.current).overlay{if editing && selection==id{RoundedRectangle(cornerRadius:CGFloat(r)).strokeBorder(Color.primary,lineWidth:2)}}}.buttonStyle(.plain).accessibilityAddTraits(editing && selection==id ? .isSelected:[])}
     private func resolvedNumber(_ id:String,_ p:String,_ fallback:Double)->Double {(try? active.resolution(id,p,mode:mode,original:compare).value.number) ?? fallback}
     private func resolvedText(_ id:String,_ p:String,_ fallback:String)->String {(try? active.resolution(id,p,mode:mode,original:compare).value.text) ?? fallback}
     var body:some View {
         NavigationStack {
-            List {
-                Section {
-                    Picker("Tela",selection:$screen) {
-                        Text("Início").tag("home")
-                        Text("Ajustes").tag("settings")
-                    }.pickerStyle(.segmented)
-                    .onChange(of:screen){_ in
-                        if engine.current.registry.elements[selection]?.screen != screen {selection=elements.first ?? "home.save"}
-                        reload()
-                    }
-                    if editing {
-                        Toggle("Comparar com original",isOn:$compare)
-                        Picker("Tema da prévia",selection:$dark) {
-                            Text("Claro").tag(false)
-                            Text("Escuro").tag(true)
-                        }.pickerStyle(.segmented).onChange(of:dark){_ in reload()}
-                    }
-                } header: {Text("Pré-visualização")}
-                Section {
-                    ForEach(elements,id:\.self){sample($0).listRowBackground(Color.clear)}
-                    if !editing {Text(status).font(.footnote).foregroundStyle(.secondary)}
-                } footer: {Text(editing ? "Toque em um elemento para editar suas propriedades." : "Modo de teste: as ações não modificam dados reais.")}
-                if editing {
-                    Section("Organização") {
-                        Button {inspectorOpen=true} label: {
-                            HStack {
-                                editorLabel("Elemento selecionado", symbol: "slider.horizontal.3")
-                                Spacer()
-                                Text(title(selection)).foregroundStyle(.secondary)
+            GeometryReader { geo in
+                VStack(spacing:0) {
+                    VStack(spacing:8) {
+                        HStack {
+                            VStack(alignment:.leading,spacing:2) {
+                                Text("CANVAS").font(.caption2.weight(.heavy)).tracking(1.4)
+                                Text("Central · aplicativo de exemplo").font(.caption).foregroundStyle(.secondary)
                             }
-                        }
-                        NavigationLink { catalog } label: {
-                            editorLabel("Catálogo de tokens", symbol: "square.grid.2x2")
-                        }
+                            Spacer()
+                            Button { dark.toggle();reload() } label: {
+                                editorLabel(dark ? "Escuro":"Claro",symbol:"moon")
+                            }.font(.caption).buttonStyle(.bordered)
+                            Button { editing.toggle();candidate=nil;reload() } label: {
+                                Text(editing ? "Testar":"Selecionar").font(.caption.weight(.semibold))
+                            }.buttonStyle(.borderedProminent)
+                        }.padding(.horizontal,16)
+                        canvas
+                            .frame(height:max(250,min(geo.size.height * (editing ? 0.65:0.83),590)))
+                            .padding(.horizontal,14)
+                    }.padding(.top,8).padding(.bottom,12)
+                        .background(Color(uiColor:.secondarySystemGroupedBackground))
+                    if editing {
+                        VStack(alignment:.leading,spacing:9) {
+                            HStack {
+                                Text("EDITOR").font(.caption2.weight(.heavy)).tracking(1.4)
+                                Spacer()
+                                Text("Ferramentas externas ao canvas").font(.caption2).foregroundStyle(.secondary)
+                            }
+                            HStack {
+                                VStack(alignment:.leading,spacing:3) {
+                                    Text(title(selection)).font(.headline).lineLimit(1)
+                                    Text("Elemento selecionado").font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Button {inspectorOpen=true} label: {editorLabel("Editar",symbol:"slider.horizontal.3")}.buttonStyle(.borderedProminent)
+                            }
+                            HStack(spacing:8) {
+                                Button {catalogPresented=true} label: {editorLabel("Tokens",symbol:"square.grid.2x2")}.buttonStyle(.bordered)
+                                Button {selectCanvas(screen+".nav", open:true)} label: {editorLabel("Barra",symbol:"rectangle.grid.2x2")}.buttonStyle(.bordered)
+                                Button(action:exportVisual) {editorLabel("ZIP",symbol:"square.and.arrow.up")}.buttonStyle(.bordered)
+                            }.font(.caption)
+                            Toggle("Comparar com original",isOn:$compare).font(.caption)
+                            Toggle("Movimentos no canvas",isOn:$animatePreview).font(.caption)
+                        }.padding(14).frame(maxWidth:.infinity,alignment:.leading)
+                            .background(Color(uiColor:.systemBackground))
+                    } else {
+                        Text("Modo teste · somente dados fictícios").font(.caption).foregroundStyle(.secondary).padding(12)
                     }
-                    Section("Exportação") {
-                        Button(action:exportVisual){ editorLabel("Exportar alterações (ZIP)", symbol: "square.and.arrow.up") }
-                        Button{showFeedback=true} label: { editorLabel("Avaliar editor", symbol: "bubble.left.and.exclamationmark.bubble.right") }
-                    }
+                    Spacer(minLength:0)
                 }
-            }
-            .listStyle(.insetGrouped)
-            .navigationTitle("Edit_IPA")
+            }.background(Color(uiColor:.systemGroupedBackground))
+            .navigationTitle("Edit_IPA").navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement:.navigationBarLeading) {
-                    Button(editing ? "Testar" : "Editar"){editing.toggle();candidate=nil;reload()}
-                }
                 ToolbarItem(placement:.navigationBarTrailing) {
                     Menu {
-                        Button(action:{mutate{$0.undo()}}){ editorLabel("Desfazer", symbol: "arrow.uturn.backward") }.disabled(engine.past.isEmpty)
-                        Button(action:{mutate{$0.redo()}}){ editorLabel("Refazer", symbol: "arrow.uturn.forward") }.disabled(engine.future.isEmpty)
-                        Button(action:exportBase){ editorLabel("Exportar base original (ZIP)", symbol: "archivebox") }
-                        Button(role:.destructive, action:{showRestore=true}){ editorLabel("Restaurar original", symbol: "arrow.counterclockwise") }
-                    } label: {
-                        editorLabel("Mais", symbol: "ellipsis.circle")
-                    }
+                        Button(action:{mutate{$0.undo()}}){ editorLabel("Desfazer",symbol:"arrow.uturn.backward") }.disabled(engine.past.isEmpty)
+                        Button(action:{mutate{$0.redo()}}){ editorLabel("Refazer",symbol:"arrow.uturn.forward") }.disabled(engine.future.isEmpty)
+                        Button(action:exportBase){ editorLabel("Exportar base original",symbol:"archivebox") }
+                        Button {showFeedback=true} label:{editorLabel("Avaliar editor",symbol:"bubble.left.and.exclamationmark.bubble.right")}
+                        Button(role:.destructive,action:{showRestore=true}){ editorLabel("Restaurar original",symbol:"arrow.counterclockwise") }
+                    } label:{editorLabel("Mais",symbol:"ellipsis.circle")}
                 }
             }
-            .navigationDestination(isPresented:$inspectorOpen){inspector}
+            .sheet(isPresented:$inspectorOpen) {
+                NavigationStack {inspector.toolbar {ToolbarItem(placement:.cancellationAction){Button("Fechar"){inspectorOpen=false}}}}.sheet(isPresented:$showImpact,onDismiss:{candidate=nil}){impactView}
+                    .presentationDetents([.medium,.large]).presentationDragIndicator(.visible)
+            }
+            .sheet(isPresented:$catalogPresented) {
+                NavigationStack {catalog.toolbar {ToolbarItem(placement:.cancellationAction){Button("Fechar"){catalogPresented=false}}}}.sheet(isPresented:$showImpact,onDismiss:{candidate=nil}){impactView}
+            }
         }
         .confirmationDialog("Restaurar configuração original?",isPresented:$showRestore,titleVisibility:.visible) {
             Button("Revisar restauração",role:.destructive){reviewToken{try $0.restoreAll()}}
             Button("Cancelar",role:.cancel){}
         } message: {Text("Você poderá revisar as alterações antes de aplicá-las.")}
-        .preferredColorScheme(editing ? (dark ? .dark:.light):nil)
-        .onAppear{dark=systemScheme == .dark;if let data=UserDefaults.standard.data(forKey:storageKey){do{engine=try Engine.load(data)}catch{message="Sessão inválida; original mantido. "+error.localizedDescription}};reload()}
-        .sheet(isPresented:$showImpact,onDismiss:{candidate=nil}){NavigationStack{List{if let next=candidate{Section("Impacto nos temas claro e escuro"){let affected=engine.impact(comparedTo:next);if affected.isEmpty{Text("Sem alteração de propriedades resolvidas; a estrutura pode ter mudado.")};ForEach(affected,id:\.self){Text($0)}};Section("Pré-visualização"){ForEach(elements,id:\.self){sample($0).allowsHitTesting(false)}};Button("Aplicar alteração"){persist(next);showImpact=false}}}.navigationTitle("Revisar alteração").toolbar{ToolbarItem(placement:.cancellationAction){Button("Cancelar"){showImpact=false;candidate=nil}}}}.presentationDetents([.medium,.large])}
+
+        .onAppear{dark=systemScheme == .dark;if let data=UserDefaults.standard.data(forKey:storageKey){do{let loaded=try Engine.load(data);if loaded.baseline != (try? JSONDecoder().decode(Engine.self,from:data).baseline) {UserDefaults.standard.set(data,forKey:storageKey+"-backup-040")};engine=loaded}catch{message="Sessão inválida; original mantido. "+error.localizedDescription}};reload()}
+        .sheet(isPresented:SwiftUI.Binding(get:{showImpact && !inspectorOpen && !catalogPresented},set:{if !$0{showImpact=false;candidate=nil}})){impactView}
         .sheet(isPresented:$showFeedback){NavigationStack{Form{Picker("Categoria",selection:$category){ForEach(["bug","ergonomia","organização","recurso","sugestão"],id:\.self){Text($0)}};TextField("Descreva a dificuldade ou sugestão",text:$feedback,axis:.vertical);Text("Não inclua dados pessoais.").font(.footnote);Button("Exportar avaliação"){exportFeedback()}.disabled(feedback.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)}.navigationTitle("Avaliar editor").toolbar{ToolbarItem(placement:.cancellationAction){Button("Cancelar"){showFeedback=false}}}}}
         .fileExporter(isPresented:$exporting,document:document,contentType:exportType,defaultFilename:exportName){result in if case .failure(let error)=result{message=error.localizedDescription}}
         .alert("Edit_IPA",isPresented:SwiftUI.Binding(get:{!message.isEmpty},set:{if !$0{message=""}})){Button("OK"){message=""}}message:{Text(message)}
+    }
+    private func selectCanvas(_ id:String,open:Bool=true) {
+        guard engine.current.registry.elements[id] != nil else{return}
+        selection=id
+        reload()
+        if open {inspectorOpen=true}
+    }
+    private func canvasColor(_ id:String,_ prop:String,_ fallback:String)->Color {
+        let c=rgb(resolvedText(id,prop,fallback))
+        return Color(red:c.0,green:c.1,blue:c.2)
+    }
+    private func iconAsset(_ name:String)->String {
+        OfficialIcons.entries.first(where:{$0.name == name})?.id ?? assetIcon("slider.horizontal.3")
+    }
+    private func canvasIcon(_ id:String,_ name:String,override:Bool=true)->some View {
+        let chosen=resolvedText(id,"icon","none")
+        let size=resolvedNumber(id,"icon_size",18)
+        return Image(override && chosen != "none" ? chosen : iconAsset(name))
+            .renderingMode(.template).resizable().scaledToFit()
+            .frame(width:size,height:size).accessibilityHidden(true)
+    }
+    private func motion(_ id:String)->Animation? {
+        guard animatePreview && !reduceMotion else {return nil}
+        let d=resolvedNumber(id,"animation_ms",280)/1000
+        guard d>0 else{return nil}
+        switch resolvedText(id,"motion_curve","easeInOut") {
+        case "linear":return .linear(duration:d)
+        case "easeOut":return .easeOut(duration:d)
+        case "spring":return .spring(response:max(0.15,d),dampingFraction:0.72)
+        default:return .easeInOut(duration:d)
+        }
+    }
+    private func glassBackground(_ id:String)->some View {
+        let radius=resolvedNumber(id,"radius",18)
+        let shape=RoundedRectangle(cornerRadius:radius)
+        let frosted=resolvedText(id,"material","solid") == "frosted" && !reduceTransparency
+        let tint=canvasColor(id,"glass_tint","#B7C9E3")
+        let opacity=resolvedNumber(id,"glass_opacity",0.22)
+        let blur=resolvedNumber(id,"glass_blur",14)
+        let edge=resolvedNumber(id,"glass_edge",0.55)
+        return ZStack {
+            shape.fill(canvasColor(id,"color","#FFFFFF").opacity(frosted ? 0.42:1))
+            if frosted {
+                shape.fill(.ultraThinMaterial)
+                shape.fill(tint.opacity(opacity))
+                LinearGradient(colors:[.white.opacity(0.32),tint.opacity(0.20),.clear],startPoint:.topLeading,endPoint:.bottomTrailing)
+                    .blur(radius:blur).clipShape(shape).allowsHitTesting(false)
+                shape.strokeBorder(LinearGradient(colors:[.white.opacity(edge),.clear,.white.opacity(edge*0.5)],startPoint:.top,endPoint:.bottom),lineWidth:1)
+            }
+        }.clipShape(shape)
+    }
+    private func selectedOutline(_ id:String)->some View {
+        RoundedRectangle(cornerRadius:resolvedNumber(id,"radius",18)).strokeBorder(editing && selection==id ? Color.accentColor : .clear,lineWidth:2).allowsHitTesting(false)
+    }
+    private func block<C:View>(_ id:String,glass:Bool=false,action:(()->Void)?=nil,@ViewBuilder content:()->C)->some View {
+        Button {
+            if editing { selectCanvas(id) } else { withAnimation(motion(id)){action?()} }
+        } label: {
+            content().frame(maxWidth:.infinity,alignment:.leading)
+                .font(.system(size:resolvedNumber(id,"font_size",17)))
+                .padding(resolvedNumber(id,"spacing",12))
+                .foregroundStyle(canvasColor(id,"text_color",dark ? "#EDF4FF":"#182B45"))
+                .background {
+                    if glass {glassBackground(id)}
+                    else {RoundedRectangle(cornerRadius:resolvedNumber(id,"radius",18)).fill(canvasColor(id,"color",dark ? "#253449":"#FFFFFF"))}
+                }
+                .overlay {selectedOutline(id)}
+        }.buttonStyle(.plain)
+            .accessibilityAddTraits(editing && selection==id ? .isSelected:[])
+    }
+    private func header(_ id:String,_ name:String,_ subtitle:String)->some View {
+        block(id,action:{demoModal=true}) {
+            HStack {
+                VStack(alignment:.leading,spacing:2) {
+                    Text(subtitle).font(.caption2).foregroundStyle(.secondary)
+                    Text(name).font(.system(size:resolvedNumber(id,"font_size",17)+7,weight:.bold))
+                }
+                Spacer()
+                canvasIcon(id,"plus.circle").padding(5)
+            }
+        }
+    }
+    private func summaryCard(_ id:String,_ name:String,_ value:String,_ subtitle:String)->some View {
+        block(id,glass:true,action:{expanded.toggle()}) {
+            VStack(alignment:.leading,spacing:6) {
+                HStack {
+                    canvasIcon(id,"chart.bar")
+                    Text(name).font(.caption.weight(.semibold))
+                    Spacer()
+                    Text(expanded ? "Recolher":"Detalhes").font(.caption2)
+                }
+                Text(value).font(.system(size:resolvedNumber(id,"font_size",17)+15,weight:.semibold)).monospacedDigit()
+                Text(subtitle).font(.caption)
+                if expanded {
+                    ProgressView(value:0.68).tint(.blue)
+                    Text("Dados ilustrativos · 68% concluído").font(.caption2)
+                }
+            }
+        }
+    }
+    private func taskRow(_ id:String)->some View {
+        block(id,action:{if completedTasks.contains(id){completedTasks.remove(id)}else{completedTasks.insert(id)}}) {
+            HStack(spacing:10) {
+                canvasIcon(id,completedTasks.contains(id) ? "checkmark.circle.fill":"circle")
+                VStack(alignment:.leading,spacing:3) {
+                    Text(title(id)).fontWeight(.medium).strikethrough(completedTasks.contains(id))
+                    Text(completedTasks.contains(id) ? "Concluída":"Hoje · Pendente").font(.caption2).foregroundStyle(.secondary)
+                }
+                Spacer()
+                canvasIcon(id,"ellipsis",override:false)
+            }
+        }
+    }
+    private var rows:[String] {elements.filter{engine.current.registry.elements[$0]?.component == "taskrow"}}
+    private var demoTabs:[String] {["home","items","insights","settings"]}
+    private func tabName(_ key:String)->String {["home":"Início","items":"Tarefas","insights":"Resumo","settings":"Ajustes"][key] ?? key}
+    private func tabIcon(_ key:String)->String {["home":"house","items":"list.bullet","insights":"chart.bar","settings":"slider.horizontal.3"][key] ?? "house"}
+    private var canvasNav:some View {
+        let id=screen+".nav"
+        return HStack(spacing:0) {
+            ForEach(demoTabs,id:\.self){key in
+                Button {
+                    withAnimation(motion(id)) {
+                        screen=key;expanded=false;demoModal=false
+                        selectCanvas(key+".header",open:false)
+                    }
+                } label:{
+                    VStack(spacing:3) {
+                        canvasIcon(id,tabIcon(key),override:key==screen)
+                        Text(tabName(key)).font(.system(size:max(9,resolvedNumber(id,"font_size",17)-6),weight:key==screen ? .semibold:.regular)).lineLimit(1)
+                    }.frame(maxWidth:.infinity,minHeight:max(44,resolvedNumber(id,"nav_height",62)-12))
+                    .foregroundStyle(canvasColor(id,key==screen ? "active_color":"inactive_color",key==screen ? "#2459AD":"#56647B"))
+                    .background {if key==screen {RoundedRectangle(cornerRadius:resolvedNumber(id,"radius",18)).fill(canvasColor(id,"active_color","#2459AD").opacity(0.13))}}
+                }.buttonStyle(.plain).accessibilityAddTraits(key==screen ? .isSelected:[])
+            }
+        }.padding(6).frame(minHeight:resolvedNumber(id,"nav_height",62)).background{glassBackground(id)}
+            .overlay{selectedOutline(id)}.padding(.horizontal,8).padding(.bottom,7)
+    }
+    private var canvas:some View {
+        let headerID=screen+".header"
+        return ZStack {
+            VStack(spacing:0) {
+                ScrollView {
+                    VStack(alignment:.leading,spacing:8) {
+                        header(headerID,tabName(screen),"CENTRAL · ESPAÇO PESSOAL")
+                        if screen=="home" {
+                            summaryCard("home.summary","Hoje","3 de 5","Tarefas concluídas")
+                            Text("Prioridades").font(.caption.weight(.semibold)).padding(.horizontal,6)
+                            ForEach(rows,id:\.self){taskRow($0)}
+                            HStack {sample("home.confirm");sample("home.save")}
+                        } else if screen=="items" {
+                            block("items.search",action:{demoSearch=""}) {
+                                HStack {canvasIcon("items.search","magnifyingglass");Text(editing ? "Buscar tarefas":(demoSearch.isEmpty ? "Buscar tarefas":demoSearch));Spacer()}
+                            }
+                            if !editing {TextField("Filtrar tarefas",text:$demoSearch).textFieldStyle(.roundedBorder)}
+                            ForEach(rows.filter{demoSearch.isEmpty || title($0).localizedCaseInsensitiveContains(demoSearch) || editing},id:\.self){taskRow($0)}
+                        } else if screen=="insights" {
+                            summaryCard("insights.progress","Esta semana","68%","Progresso de organização")
+                            HStack(alignment:.bottom,spacing:12) {
+                                ForEach([0.35,0.7,0.52,0.9,0.65],id:\.self){v in RoundedRectangle(cornerRadius:5).fill(canvasColor("insights.progress","text_color","#182B45").opacity(0.65)).frame(height:v*62)}
+                            }.frame(maxWidth:.infinity).padding(14)
+                        } else {
+                            block("settings.preferences",action:{demoReminders.toggle()}) {
+                                HStack {canvasIcon("settings.preferences","bell");Text("Lembretes");Spacer();Text(demoReminders ? "Ativados":"Desativados").font(.caption)}
+                            }
+                            summaryCard("settings.appearance","Aparência",dark ? "Escuro":"Claro","Material e movimento")
+                            sample("settings.save")
+                        }
+                    }.padding(8).id(screen).transition(.opacity.combined(with:.move(edge:.trailing)))
+                }
+                canvasNav
+            }
+            if demoModal && !editing {
+                VStack(spacing:12){
+                    Text("Nova tarefa").font(.headline)
+                    Text("Demonstração de abertura de painel").font(.caption)
+                    Button("Fechar"){withAnimation(motion(headerID)){demoModal=false}}.buttonStyle(.borderedProminent)
+                }.padding(24).background(.regularMaterial,in:RoundedRectangle(cornerRadius:20)).transition(.move(edge:.bottom).combined(with:.opacity))
+            }
+        }.background(canvasColor(headerID,"color",dark ? "#131B29":"#F0F3F8"))
+            .environment(\.colorScheme,dark ? .dark:.light)
+            .clipShape(RoundedRectangle(cornerRadius:22))
+            .overlay{RoundedRectangle(cornerRadius:22).strokeBorder(Color.primary.opacity(0.28),lineWidth:1.5)}
+            .accessibilityIdentifier("demo.canvas")
+    }
+    private var impactView:some View {
+        NavigationStack {
+            List {
+                if let next=candidate {
+                    Section("Impacto nos temas claro e escuro") {
+                        let affected=engine.impact(comparedTo:next)
+                        if affected.isEmpty {Text("Sem alteração de valores resolvidos.")}
+                        ForEach(affected,id:\.self){Text($0).font(.caption)}
+                    }
+                    Section("Prévia do canvas"){canvas.frame(height:340).allowsHitTesting(false)}
+                    Button("Aplicar alteração"){persist(next);showImpact=false}.fontWeight(.semibold)
+                }
+            }.navigationTitle("Revisar alteração").navigationBarTitleDisplayMode(.inline)
+            .toolbar{ToolbarItem(placement:.cancellationAction){Button("Cancelar"){showImpact=false;candidate=nil}}}
+        }.presentationDetents([.large])
     }
     private func exportBase(){do{document=ExportDocument(data:try PilotZIP.make(engine.baselineFiles()));exportType = .zip;exportName="Edit_IPA-base";exporting=true}catch{message=error.localizedDescription}}
     private func normalizedHex(_ value:String)->String {
@@ -314,15 +533,15 @@ struct PilotView: View {
         }
     }
     private func propertyLabel(_ id:String)->String {
-        ["radius":"Arredondamento","spacing":"Espaçamento","color":"Cor","font_size":"Tamanho da fonte","font_weight":"Peso da fonte","border_width":"Espessura do contorno","border_color":"Cor do contorno","shadow_radius":"Sombra","opacity":"Opacidade","icon":"Ícone","gradient":"Gradiente","material":"Material","animation_ms":"Duração da animação","order":"Ordem"][id] ?? id
+        ["radius":"Arredondamento","spacing":"Espaçamento","color":"Cor","font_size":"Tamanho da fonte","font_weight":"Peso da fonte","border_width":"Espessura do contorno","border_color":"Cor do contorno","shadow_radius":"Sombra","opacity":"Opacidade","icon":"Ícone","gradient":"Gradiente","material":"Material","animation_ms":"Duração da animação","order":"Ordem","text_color":"Cor do texto","icon_size":"Tamanho do ícone","glass_opacity":"Transparência do vidro","glass_blur":"Desfoque da camada de luz","glass_edge":"Brilho da borda","glass_tint":"Tonalidade do vidro","motion_curve":"Curva de movimento","active_color":"Cor da aba ativa","inactive_color":"Cor da aba inativa","nav_height":"Altura da barra"][id] ?? id
     }
     private func scopeLabel(_ s:Scope)->String {
         switch s {case .token:return "Token compartilhado";case .component:return "Componente";case .variant:return "Variante";case .screen:return "Tela";case .element:return "Apenas este elemento"}
     }
     private var numericRange:ClosedRange<Double> {
-        switch property {case "font_size":return 12...32;case "border_width":return 0...4;case "shadow_radius":return 0...16;case "opacity":return 0.85...1;case "animation_ms":return 0...500;case "order":return 0...100;default:return 0...32}
+        switch property {case "glass_opacity","glass_edge":return 0...1;case "icon_size":return 12...32;case "nav_height":return 52...88;case "font_size":return 12...32;case "border_width":return 0...4;case "shadow_radius":return 0...16;case "opacity":return 0.85...1;case "animation_ms":return 0...500;case "order":return 0...100;default:return 0...32}
     }
-    private var numericStep:Double { property == "opacity" ? 0.01 : property == "border_width" ? 0.5 : 1 }
+    private var numericStep:Double { ["opacity","glass_opacity","glass_edge"].contains(property) ? 0.01 : property == "border_width" ? 0.5 : 1 }
     private var scopeDescription:String {
         switch scope {case .token:return "Atualiza os elementos ligados ao mesmo token.";case .component:return "Altera a propriedade padrão do componente.";case .variant:return "Altera apenas a variante do componente.";case .screen:return "Aplica a alteração nesta tela.";case .element:return "Cria uma exceção exclusiva deste elemento."}
     }
@@ -451,6 +670,8 @@ struct PilotView: View {
                 if hex != "none" && !OfficialIcons.search(iconQuery).prefix(60).contains(where:{$0.id == hex}) {Text(hex).tag(hex)}
                 ForEach(Array(OfficialIcons.search(iconQuery).prefix(60)),id:\.id){i in HStack{Image(i.id).resizable().scaledToFit().frame(width:18,height:18);Text(i.name)}.tag(i.id)}
             }
+        } else if property == "motion_curve" {
+            Picker("Curva",selection:$hex){Text("Suave").tag("easeInOut");Text("Desaceleração").tag("easeOut");Text("Linear").tag("linear");Text("Mola").tag("spring")}
         } else if property == "gradient" || property == "material" || property == "font_weight" {
             Picker("Estilo",selection:$hex){
                 if property == "gradient" {Text("Nenhum").tag("none");Text("Suave").tag("soft")}
@@ -474,8 +695,8 @@ struct PilotView: View {
     private var inspector:some View {
         VStack(spacing:0){
             VStack(alignment:.leading,spacing:8) {
-                Text("Prévia atual").font(.caption).foregroundStyle(.secondary)
-                sample(selection).allowsHitTesting(false)
+                Text("CANVAS · Prévia").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                canvas.frame(height:210).allowsHitTesting(false)
             }.padding(.horizontal,20).padding(.vertical,12).background(Color(uiColor:.systemGroupedBackground))
             Form {
                 Section("Elemento") {
@@ -503,8 +724,10 @@ struct PilotView: View {
                     Button(action:prepare){ editorLabel("Revisar impacto", symbol: "chart.xyaxis.line") }.disabled(compare || (scope == .token && selected?.chain.isEmpty != false))
                 }
                 Section("Organização"){
+                    if ["button","taskrow"].contains(engine.current.registry.elements[selection]?.component ?? "") {
                     Button(action:{reviewToken{try $0.moveElement(selection,offset:-1,mode:mode)}}){ editorLabel("Mover acima", symbol: "arrow.up.circle") }.disabled(compare)
                     Button(action:{reviewToken{try $0.moveElement(selection,offset:1,mode:mode)}}){ editorLabel("Mover abaixo", symbol: "arrow.down.circle") }.disabled(compare)
+                    }
                     Button(action:{mutate{try $0.restoreLocal(selection,property)}}){ editorLabel("Remover exceção", symbol: "link.badge.minus") }.disabled(selected?.origin.hasPrefix("element:") != true)
                 }
             }
