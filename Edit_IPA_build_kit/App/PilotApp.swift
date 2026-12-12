@@ -52,6 +52,7 @@ struct PilotView: View {
     @ScaledMetric(relativeTo: .body) private var scaledFont=17.0
     @Environment(\.colorScheme) private var systemScheme
     private let storageKey="edit-ipa-pilot-session-v3"
+    private let quickColors=["#3478F6","#75A7FF","#34C759","#FFCC00","#FF9500","#FF3B30","#AF52DE","#30B0C7","#687582","#FFFFFF","#1C1C1E"]
     private var mode:String { dark ? "dark":"light" }
     private var active:Engine { candidate ?? engine }
     private var selected:Resolution? { try? engine.resolution(selection,property,mode:mode) }
@@ -62,7 +63,7 @@ struct PilotView: View {
     private func reload() { if let r=selected {number=r.value.number ?? 14;hex=r.value.text ?? "#3478F6"};link="";candidate=nil }
     private func persist(_ next:Engine) { do {let data=try next.saved();UserDefaults.standard.set(data,forKey:storageKey);engine=next;reload()} catch {message=error.localizedDescription} }
     private func mutate(_ action:(inout Engine)throws->Void) {do {var copy=engine;try action(&copy);persist(copy)}catch{message=error.localizedDescription} }
-    private func prepare() { do { var next=engine;let b:TokenBinding=link.isEmpty ? .init(value:["color","string"].contains(propertyType) ? .string(hex):.number(number)):.init(ref:link);try next.edit(element:selection,property:property,scope:scope,binding:b,mode:mode);candidate=next;showImpact=true } catch {message=error.localizedDescription} }
+    private func prepare() { do { var next=engine;let b:TokenBinding=link.isEmpty ? .init(value:["color","string"].contains(propertyType) ? .string(propertyType == "color" ? normalizedHex(hex):hex):.number(number)):.init(ref:link);try next.edit(element:selection,property:property,scope:scope,binding:b,mode:mode);candidate=next;showImpact=true } catch {message=error.localizedDescription} }
     private func changes(_ next:Engine)->[String] {engine.current.registry.elements.keys.sorted().flatMap { id in ["color","radius","spacing"].compactMap { p in let a=try? engine.resolution(id,p,mode:mode);let b=try? next.resolution(id,p,mode:mode);return a != b ? "\(title(id)) · \(engine.current.registry.elements[id]?.screen ?? "") · \(p)" : nil } }}
     private func exportVisual(){do{document=ExportDocument(data:try PilotZIP.make(engine.exportFiles()));exportType = .zip;exportName="Edit_IPA-alteracoes";exporting=true}catch{message=error.localizedDescription}}
     private func exportFeedback(){let value=["schemaVersion":"1.0.0","id":UUID().uuidString,"appId":Engine.appId,"appVersion":Engine.appVersion,"platform":"ios","screen":screen,"element":selection,"property":property,"category":category,"description":feedback,"at":ISO8601DateFormatter().string(from:Date())];do{let data=try JSONEncoder().encode(value);document=ExportDocument(data:data);exportType = .json;exportName="Edit_IPA-avaliacao";showFeedback=false;exporting=true}catch{message=error.localizedDescription}}
@@ -98,13 +99,19 @@ struct PilotView: View {
                 if editing {
                     Section("Organização") {
                         Button {inspectorOpen=true} label: {
-                            HStack {Text("Elemento selecionado");Spacer();Text(title(selection)).foregroundStyle(.secondary)}
+                            HStack {
+                                editorLabel("Elemento selecionado", symbol: "slider.horizontal.3")
+                                Spacer()
+                                Text(title(selection)).foregroundStyle(.secondary)
+                            }
                         }
-                        NavigationLink("Catálogo de tokens") {catalog}
+                        NavigationLink { catalog } label: {
+                            editorLabel("Catálogo de tokens", symbol: "square.grid.2x2")
+                        }
                     }
                     Section("Exportação") {
-                        Button("Exportar alterações (ZIP)",action:exportVisual)
-                        Button("Avaliar editor"){showFeedback=true}
+                        Button(action:exportVisual){ editorLabel("Exportar alterações (ZIP)", symbol: "square.and.arrow.up") }
+                        Button{showFeedback=true} label: { editorLabel("Avaliar editor", symbol: "bubble.left.and.exclamationmark.bubble.right") }
                     }
                 }
             }
@@ -115,11 +122,13 @@ struct PilotView: View {
                     Button(editing ? "Testar" : "Editar"){editing.toggle();candidate=nil;reload()}
                 }
                 ToolbarItem(placement:.navigationBarTrailing) {
-                    Menu("Mais") {
-                        Button("Desfazer"){mutate{$0.undo()}}.disabled(engine.past.isEmpty)
-                        Button("Refazer"){mutate{$0.redo()}}.disabled(engine.future.isEmpty)
-                        Button("Exportar base original (ZIP)",action:exportBase)
-                        Button("Restaurar original",role:.destructive){showRestore=true}
+                    Menu {
+                        Button(action:{mutate{$0.undo()}}){ editorLabel("Desfazer", symbol: "arrow.uturn.backward") }.disabled(engine.past.isEmpty)
+                        Button(action:{mutate{$0.redo()}}){ editorLabel("Refazer", symbol: "arrow.uturn.forward") }.disabled(engine.future.isEmpty)
+                        Button(action:exportBase){ editorLabel("Exportar base original (ZIP)", symbol: "archivebox") }
+                        Button(role:.destructive, action:{showRestore=true}){ editorLabel("Restaurar original", symbol: "arrow.counterclockwise") }
+                    } label: {
+                        editorLabel("Mais", symbol: "ellipsis.circle")
                     }
                 }
             }
@@ -137,6 +146,173 @@ struct PilotView: View {
         .alert("Edit_IPA",isPresented:SwiftUI.Binding(get:{!message.isEmpty},set:{if !$0{message=""}})){Button("OK"){message=""}}message:{Text(message)}
     }
     private func exportBase(){do{document=ExportDocument(data:try PilotZIP.make(engine.baselineFiles()));exportType = .zip;exportName="Edit_IPA-base";exporting=true}catch{message=error.localizedDescription}}
+    private func normalizedHex(_ value:String)->String {
+        var cleaned=value.trimmingCharacters(in:.whitespacesAndNewlines).uppercased()
+        if !cleaned.hasPrefix("#") { cleaned="#"+cleaned }
+        return cleaned
+    }
+    private func colorTokenValue(_ id:String, mode:String="default", visited:Set<String> = [])->String? {
+        guard !visited.contains(id), let token=engine.current.tokens[id], token.type == "color" else { return nil }
+        let binding = (mode != "default" ? token.modes?[mode] : nil) ?? token.default
+        if let text=binding.value?.text { return normalizedHex(text) }
+        if let ref=binding.ref { return colorTokenValue(ref, mode:mode, visited:visited.union([id])) }
+        return nil
+    }
+    private func textTokenValue(_ id:String, mode:String="default", visited:Set<String> = [])->String? {
+        guard !visited.contains(id), let token=engine.current.tokens[id], token.type == "string" else { return nil }
+        let binding = (mode != "default" ? token.modes?[mode] : nil) ?? token.default
+        if let text=binding.value?.text { return text }
+        if let ref=binding.ref { return textTokenValue(ref, mode:mode, visited:visited.union([id])) }
+        return nil
+    }
+    private func numberTokenValue(_ id:String, mode:String="default", visited:Set<String> = [])->Double? {
+        guard !visited.contains(id), let token=engine.current.tokens[id], token.type != "string" && token.type != "color" else { return nil }
+        let binding = (mode != "default" ? token.modes?[mode] : nil) ?? token.default
+        if let number=binding.value?.number { return number }
+        if let ref=binding.ref { return numberTokenValue(ref, mode:mode, visited:visited.union([id])) }
+        return nil
+    }
+    private func assetIcon(_ name:String)->String {
+        let map:[String:String] = [
+            "animation_ms":"119dcc1e-e977-437f-87c3-b059694883e9",
+            "archivebox":"c3d4df9c-603e-4edc-95d8-9c038ceab689",
+            "arrow.counterclockwise":"4ce21c15-0bd9-471d-8e32-fe20a91dd731",
+            "arrow.down.circle":"0d087b4d-18f9-44dd-b865-8f20da718926",
+            "arrow.left.arrow.right":"f81ab1a3-1a1b-49ee-b47c-110cea2eaa74",
+            "arrow.left.arrow.right.circle":"22c9771e-3976-43ec-bf9a-80b373ec440e",
+            "arrow.up.arrow.down":"088667d7-561f-43c8-97db-ec80c9ffed29",
+            "arrow.up.circle":"bf10c869-7080-46d6-a7ad-417a93e81454",
+            "arrow.uturn.backward":"c8b7d672-c1c2-4e28-98d4-c2606c56d836",
+            "arrow.uturn.backward.circle":"2afa270f-87b6-412c-9c08-11d528b5007c",
+            "arrow.uturn.forward":"85c6b6d2-d144-4aa6-b5c9-6efaf613f840",
+            "border_color":"119dcc1e-e977-437f-87c3-b059694883e9",
+            "border_width":"119dcc1e-e977-437f-87c3-b059694883e9",
+            "bubble.left.and.exclamationmark.bubble.right":"ae009e9c-3113-4ade-b8a1-573f12c63f6d",
+            "chart.xyaxis.line":"c0d873da-cb08-4124-9fa4-4c28177f541f",
+            "circle.dotted":"7d3a062f-1f6f-4646-b628-d6ac33f66fec",
+            "circle.grid.2x2":"e46b1332-a34c-4f4d-9f8a-d2b56692e279",
+            "circle.lefthalf.filled":"7d3a062f-1f6f-4646-b628-d6ac33f66fec",
+            "clock.arrow.trianglehead.counterclockwise.rotate.90":"5e1fc5b5-e743-4bda-b6df-614336523a8c",
+            "color":"119dcc1e-e977-437f-87c3-b059694883e9",
+            "dimension":"119dcc1e-e977-437f-87c3-b059694883e9",
+            "ellipsis.circle":"05aa592a-1074-4899-b131-4b5fabbb3332",
+            "font_size":"119dcc1e-e977-437f-87c3-b059694883e9",
+            "font_weight":"119dcc1e-e977-437f-87c3-b059694883e9",
+            "gradient":"119dcc1e-e977-437f-87c3-b059694883e9",
+            "icon":"119dcc1e-e977-437f-87c3-b059694883e9",
+            "link.badge.minus":"d3b6234f-a407-46e6-b7a8-bd8dbbf0e379",
+            "material":"119dcc1e-e977-437f-87c3-b059694883e9",
+            "number":"97f70506-59cf-4d0e-9114-cb00c907c8d5",
+            "opacity":"119dcc1e-e977-437f-87c3-b059694883e9",
+            "order":"119dcc1e-e977-437f-87c3-b059694883e9",
+            "paintpalette":"df28cdfd-92a0-48fe-8acd-38560b0f3b86",
+            "pencil":"a8e2532a-5ef7-4994-a41e-b90d503e5532",
+            "plus.circle":"99161319-37d9-4292-aac6-cf36f56ba8d2",
+            "plus.square.on.square":"99161319-37d9-4292-aac6-cf36f56ba8d2",
+            "radius":"119dcc1e-e977-437f-87c3-b059694883e9",
+            "rectangle.dashed":"e46b1332-a34c-4f4d-9f8a-d2b56692e279",
+            "ruler":"f81ab1a3-1a1b-49ee-b47c-110cea2eaa74",
+            "shadow_radius":"119dcc1e-e977-437f-87c3-b059694883e9",
+            "slider.horizontal.3":"119dcc1e-e977-437f-87c3-b059694883e9",
+            "spacing":"119dcc1e-e977-437f-87c3-b059694883e9",
+            "sparkles":"51243f0d-25c7-4e56-93d1-4e32551233a5",
+            "square.3.layers.3d.top.filled":"132f9967-2f94-4cb6-8c60-58b26bae81ff",
+            "square.and.arrow.up":"05c0a983-bf7b-4977-83f5-9e4ce1472f06",
+            "square.grid.2x2":"e46b1332-a34c-4f4d-9f8a-d2b56692e279",
+            "square.on.square.squareshape.controlhandles":"3b9a8c3e-2028-48b9-9f5b-561baaeeb3f3",
+            "square.roundedbottomthird.inset.filled":"e46b1332-a34c-4f4d-9f8a-d2b56692e279",
+            "string":"119dcc1e-e977-437f-87c3-b059694883e9",
+            "swatchpalette":"df28cdfd-92a0-48fe-8acd-38560b0f3b86",
+            "textformat":"593ffef5-eae0-4da4-a0ef-d52ef53c976d",
+            "textformat.size":"593ffef5-eae0-4da4-a0ef-d52ef53c976d",
+            "timeline.selection":"1acb1186-f3fc-48a2-813f-277099a246f7",
+            "trash":"56cba0d7-49d8-4ccb-90da-11e5bb98686a"
+        ]
+        return map[name] ?? "119dcc1e-e977-437f-87c3-b059694883e9"
+    }
+    private func editorLabel(_ title:String,symbol:String)->some View {
+        Label { Text(title) } icon: {
+            Image(assetIcon(symbol)).renderingMode(.template).resizable().scaledToFit().frame(width:19,height:19)
+        }
+    }
+    private func tokenSymbol(_ type:String)->String {
+        switch type { case "color": return "paintpalette"; case "dimension": return "ruler"; case "number": return "number"; case "string": return "textformat"; default: return "circle.grid.2x2" }
+    }
+    private func propertySymbol(_ id:String)->String {
+        ["radius":"square.roundedbottomthird.inset.filled","spacing":"arrow.left.arrow.right","color":"paintpalette","font_size":"textformat.size","font_weight":"textformat","border_width":"rectangle.dashed","border_color":"swatchpalette","shadow_radius":"circle.lefthalf.filled","opacity":"circle.dotted","icon":"sparkles","gradient":"square.on.square.squareshape.controlhandles","material":"square.3.layers.3d.top.filled","animation_ms":"timeline.selection","order":"arrow.up.arrow.down"] [id] ?? "slider.horizontal.3"
+    }
+    @ViewBuilder private func swatch(_ hex:String, size:CGFloat=28)->some View {
+        let value=normalizedHex(hex)
+        let c=rgb(value)
+        RoundedRectangle(cornerRadius:8)
+            .fill(value.range(of:"^#[0-9A-Fa-f]{6}$",options:.regularExpression) == nil ? Color.secondary.opacity(0.15) : Color(red:c.0,green:c.1,blue:c.2))
+            .frame(width:size,height:size)
+            .overlay(RoundedRectangle(cornerRadius:8).stroke(Color.white.opacity(0.2), lineWidth:1))
+    }
+    @ViewBuilder private func tokenPreview(_ id:String)->some View {
+        if let token=engine.current.tokens[id] {
+            switch token.type {
+            case "color":
+                swatch(colorTokenValue(id) ?? "#687582")
+            case "dimension", "number":
+                ZStack {
+                    RoundedRectangle(cornerRadius:8).fill(Color.secondary.opacity(0.12)).frame(width:34,height:28)
+                    Text(numberTokenValue(id).map{String(format:"%.0f", $0)} ?? "—")
+                        .font(.caption.monospacedDigit())
+                }
+            case "string":
+                let text=textTokenValue(id) ?? ""
+                if text != "none" && OfficialIcons.ids.contains(text) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius:8).fill(Color.secondary.opacity(0.12)).frame(width:34,height:28)
+                        Image(text).resizable().scaledToFit().frame(width:16,height:16)
+                    }
+                } else {
+                    ZStack {
+                        RoundedRectangle(cornerRadius:8).fill(Color.secondary.opacity(0.12)).frame(width:34,height:28)
+                        Text(text.isEmpty ? "Aa" : String(text.prefix(2))).font(.caption2.weight(.semibold))
+                    }
+                }
+            default:
+                Image(assetIcon(tokenSymbol(token.type))).renderingMode(.template).resizable().scaledToFit().frame(width:34,height:28)
+            }
+        }
+    }
+    @ViewBuilder private func colorEditor(value: SwiftUI.Binding<String>)->some View {
+        let current=normalizedHex(value.wrappedValue)
+        VStack(alignment:.leading, spacing:10) {
+            HStack(spacing:12) {
+                swatch(current, size:32)
+                VStack(alignment:.leading, spacing:2) {
+                    Text("Cor atual")
+                    Text(current).font(.caption.monospaced()).foregroundStyle(.secondary)
+                }
+            }
+            ColorPicker("Escolher cor", selection: SwiftUI.Binding<Color>(
+                get: { let c=rgb(normalizedHex(value.wrappedValue)); return Color(red:c.0,green:c.1,blue:c.2) },
+                set: { color in
+                    let c=UIColor(color)
+                    var r:CGFloat=0; var g:CGFloat=0; var b:CGFloat=0; var a:CGFloat=0
+                    if c.getRed(&r,green:&g,blue:&b,alpha:&a) {
+                        func channel(_ x:CGFloat)->Int { Int((min(1,max(0,x))*255).rounded()) }
+                        value.wrappedValue=String(format:"#%02X%02X%02X",channel(r),channel(g),channel(b))
+                    }
+                }
+            ), supportsOpacity:false)
+            TextField("HEX", text:value)
+                .textInputAutocapitalization(.characters)
+                .autocorrectionDisabled()
+
+            LazyVGrid(columns:[GridItem(.adaptive(minimum:40), spacing:10)], spacing:10) {
+                ForEach(quickColors, id:\.self) { option in
+                    Button { value.wrappedValue = option } label: {
+                        swatch(option, size:34)
+                            .overlay(RoundedRectangle(cornerRadius:8).stroke(normalizedHex(value.wrappedValue) == option ? Color.accentColor : .clear, lineWidth:2))
+                    }.buttonStyle(.plain)
+                }
+            }
+        }
+    }
     private func propertyLabel(_ id:String)->String {
         ["radius":"Arredondamento","spacing":"Espaçamento","color":"Cor","font_size":"Tamanho da fonte","font_weight":"Peso da fonte","border_width":"Espessura do contorno","border_color":"Cor do contorno","shadow_radius":"Sombra","opacity":"Opacidade","icon":"Ícone","gradient":"Gradiente","material":"Material","animation_ms":"Duração da animação","order":"Ordem"][id] ?? id
     }
@@ -152,7 +328,8 @@ struct PilotView: View {
     }
     private func reviewToken(_ action:(inout Engine)throws->Void) {do{var next=engine;try action(&next);candidate=next;showImpact=true}catch{message=error.localizedDescription}}
     private func catalogBinding() throws -> TokenBinding {
-        if ["color","string"].contains(tokenType) {return .init(value:.string(tokenValue))}
+        if tokenType == "color" {return .init(value:.string(normalizedHex(tokenValue)))}
+        if tokenType == "string" {return .init(value:.string(tokenValue))}
         guard let value=Double(tokenValue) else {throw EngineError.invalid("Número inválido")}
         return .init(value:.number(value))
     }
@@ -161,10 +338,14 @@ struct PilotView: View {
         tokenLabel=engine.current.tokens[id]?.label ?? ""
         tokenType=engine.current.tokens[id]?.type ?? "dimension"
         if let t=engine.current.tokens[id] {
-            tokenValue=t.default.value?.text ?? t.default.value?.number.map{String($0)} ?? ""
+            tokenValue=colorTokenValue(id) ?? textTokenValue(id) ?? numberTokenValue(id).map{String($0)} ?? ""
         } else {tokenValue="8"}
         newID=""; mergeTarget="";tokenMode="default"
         tokenDetailOpen=true
+    }
+    private func loadTokenMode() {
+        let id=catalogSelection
+        tokenValue=colorTokenValue(id,mode:tokenMode) ?? textTokenValue(id,mode:tokenMode) ?? numberTokenValue(id,mode:tokenMode).map{String($0)} ?? ""
     }
     private var catalog:some View {
         List {
@@ -180,9 +361,21 @@ struct PilotView: View {
                 Section(group.capitalized) {
                     ForEach(ids.filter{String($0.split(separator:".").first ?? "")==group},id:\.self){id in
                         Button {chooseToken(id)} label:{
-                            HStack {
+                            HStack(spacing:12) {
+                                tokenPreview(id)
                                 VStack(alignment:.leading,spacing:3){
-                                    Text(engine.current.tokens[id]?.label ?? id).foregroundStyle(.primary)
+                                    HStack(spacing:6) {
+                                        editorLabel(engine.current.tokens[id]?.label ?? id, symbol: tokenSymbol(engine.current.tokens[id]?.type ?? ""))
+                                            .foregroundStyle(.primary)
+                                        if let token=engine.current.tokens[id], token.type == "color", let value=colorTokenValue(id) {
+                                            Text(value).font(.caption.monospaced()).foregroundStyle(.secondary)
+                                        } else if let token=engine.current.tokens[id], token.type != "color" {
+                                            Text(numberTokenValue(id).map{String(format:"%.0f", $0)} ?? (textTokenValue(id) ?? ""))
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                        }
+                                    }
                                     Text(id).font(.caption).foregroundStyle(.secondary)
                                 }
                                 Spacer()
@@ -202,15 +395,27 @@ struct PilotView: View {
         Form {
             if let t=engine.current.tokens[catalogSelection] {
                 Section("Identidade"){
-                    Text(catalogSelection).font(.footnote.monospaced()).foregroundStyle(.secondary)
-                    TextField("Nome de exibição",text:$tokenLabel)
-                    Button("Renomear"){reviewToken{try $0.renameToken(catalogSelection,label:tokenLabel)}}
+                    HStack(spacing:12) {
+                        tokenPreview(catalogSelection)
+                        VStack(alignment:.leading, spacing:2) {
+                            Text(catalogSelection).font(.footnote.monospaced()).foregroundStyle(.secondary)
+                            TextField("Nome de exibição",text:$tokenLabel)
+                        }
+                    }
+                    Button(action:{reviewToken{try $0.renameToken(catalogSelection,label:tokenLabel)}}){ editorLabel("Renomear", symbol: "pencil") }
                 }
                 Section("Valor"){
-                    Picker("Modo",selection:$tokenMode){Text("Base").tag("default");Text("Claro").tag("light");Text("Escuro").tag("dark")}.pickerStyle(.segmented)
-                    TextField(["color","string"].contains(t.type) ? "Valor textual":"Valor numérico",text:$tokenValue)
-                    Button("Revisar valor"){reviewToken{try $0.setToken(catalogSelection,binding:catalogBinding(),mode:tokenMode)}}
-                    Button("Restaurar herança do modo"){reviewToken{try $0.restoreTokenMode(catalogSelection,mode:tokenMode)}}.disabled(tokenMode == "default")
+                    Picker("Modo",selection:$tokenMode){Text("Base").tag("default");Text("Claro").tag("light");Text("Escuro").tag("dark")}.pickerStyle(.segmented).onChange(of:tokenMode){_ in loadTokenMode()}
+                    if t.type == "color" {
+                        colorEditor(value:$tokenValue)
+                    } else {
+                        TextField(["color","string"].contains(t.type) ? "Valor textual":"Valor numérico",text:$tokenValue)
+                    }
+                    if let ref = (tokenMode == "default" ? t.default : (t.modes?[tokenMode] ?? t.default)).ref {
+                        Text("Herdado de "+ref+". Salvar aqui cria um valor próprio; para alterar a origem, edite o token referenciado.").font(.caption).foregroundStyle(.secondary)
+                    }
+                    Button(action:{reviewToken{try $0.setToken(catalogSelection,binding:catalogBinding(),mode:tokenMode)}}){ editorLabel("Revisar valor", symbol: "slider.horizontal.3") }
+                    Button(action:{reviewToken{try $0.restoreTokenMode(catalogSelection,mode:tokenMode)}}){ editorLabel("Restaurar herança do modo", symbol: "arrow.uturn.backward.circle") }.disabled(tokenMode == "default")
                 }
                 Section("Dependências"){
                     let refs=engine.references(to:catalogSelection)
@@ -219,21 +424,21 @@ struct PilotView: View {
                 }
                 Section("Organização"){
                     TextField("Novo ID",text:$newID).textInputAutocapitalization(.never).autocorrectionDisabled()
-                    Button("Duplicar token"){reviewToken{try $0.duplicateToken(catalogSelection,as:newID,label:tokenLabel)}}
+                    Button(action:{reviewToken{try $0.duplicateToken(catalogSelection,as:newID,label:tokenLabel)}}){ editorLabel("Duplicar token", symbol: "plus.square.on.square") }
                     let duplicates=engine.equivalentTokens(to:catalogSelection)
                     if !duplicates.isEmpty {
                         Picker("Fundir em",selection:$mergeTarget){Text("Escolher destino").tag("");ForEach(duplicates,id:\.self){Text($0).tag($0)}}
-                        Button("Revisar fusão"){reviewToken{try $0.mergeEquivalentToken(catalogSelection,into:mergeTarget)}}.disabled(!duplicates.contains(mergeTarget))
+                        Button(action:{reviewToken{try $0.mergeEquivalentToken(catalogSelection,into:mergeTarget)}}){ editorLabel("Revisar fusão", symbol: "arrow.left.arrow.right.circle") }.disabled(!duplicates.contains(mergeTarget))
                     }
-                    Button("Excluir token",role:.destructive){reviewToken{try $0.removeToken(catalogSelection)}}.disabled(!engine.references(to:catalogSelection).isEmpty)
+                    Button(role:.destructive, action:{reviewToken{try $0.removeToken(catalogSelection)}}){ editorLabel("Excluir token", symbol: "trash") }.disabled(!engine.references(to:catalogSelection).isEmpty)
                 }
             } else {
                 Section("Novo token"){
                     TextField("ID, ex. radius.compact",text:$newID).textInputAutocapitalization(.never).autocorrectionDisabled()
                     TextField("Nome de exibição",text:$tokenLabel)
-                    Picker("Tipo",selection:$tokenType){Text("Dimensão").tag("dimension");Text("Número").tag("number");Text("Texto").tag("string");Text("Cor").tag("color")}
-                    TextField("Valor",text:$tokenValue)
-                    Button("Criar token"){reviewToken{try $0.createToken(newID,label:tokenLabel,type:tokenType,binding:catalogBinding())}}
+                    Picker("Tipo",selection:$tokenType){Text("Dimensão").tag("dimension");Text("Número").tag("number");Text("Texto").tag("string");Text("Cor").tag("color")}.onChange(of:tokenType){v in tokenValue = v == "color" ? "#3478F6" : v == "string" ? "none" : "8"}
+                    if tokenType == "color" { colorEditor(value:$tokenValue) } else { TextField("Valor",text:$tokenValue) }
+                    Button(action:{reviewToken{try $0.createToken(newID,label:tokenLabel,type:tokenType,binding:catalogBinding())}}){ editorLabel("Criar token", symbol: "plus.circle") }
                 }
             }
         }.navigationTitle(catalogSelection.isEmpty ? "Novo token":"Detalhes do token").navigationBarTitleDisplayMode(.inline)
@@ -252,7 +457,9 @@ struct PilotView: View {
                 else if property == "material" {Text("Sólido").tag("solid");Text("Translúcido").tag("frosted")}
                 else {Text("Regular").tag("regular");Text("Médio").tag("medium");Text("Seminegrito").tag("semibold");Text("Negrito").tag("bold")}
             }
-        } else if ["color","string"].contains(propertyType) {
+        } else if propertyType == "color" {
+            colorEditor(value:$hex)
+        } else if propertyType == "string" {
             TextField("Valor",text:$hex).textInputAutocapitalization(.characters).autocorrectionDisabled()
         } else {
             HStack {
@@ -275,7 +482,7 @@ struct PilotView: View {
                     Picker("Selecionar",selection:$selection) {
                         ForEach(engine.current.registry.elements.keys.sorted(),id:\.self){id in Text(title(id)).tag(id)}
                     }.onChange(of:selection){id in screen=engine.current.registry.elements[id]?.screen ?? "home";reload()}
-                    Picker("Propriedade",selection:$property){ForEach(propertyIDs,id:\.self){Text(propertyLabel($0)).tag($0)}}.onChange(of:property){_ in reload()}
+                    Picker("Propriedade",selection:$property){ForEach(propertyIDs,id:\.self){editorLabel(propertyLabel($0), symbol: propertySymbol($0)).tag($0)}}.onChange(of:property){_ in reload()}
                 }
                 Section {
                     Picker("Aplicar a",selection:$scope){ForEach(Scope.allCases,id:\.self){Text(scopeLabel($0)).tag($0)}}
@@ -293,12 +500,12 @@ struct PilotView: View {
                 Section("Ajuste"){
                     Picker("Vínculo",selection:$link){Text("Valor direto").tag("");ForEach(engine.current.tokens.keys.sorted().filter{engine.current.tokens[$0]?.type == propertyType},id:\.self){Text($0).tag($0)}}
                     if link.isEmpty {propertyControl}
-                    Button("Revisar impacto",action:prepare).disabled(compare || (scope == .token && selected?.chain.isEmpty != false))
+                    Button(action:prepare){ editorLabel("Revisar impacto", symbol: "chart.xyaxis.line") }.disabled(compare || (scope == .token && selected?.chain.isEmpty != false))
                 }
                 Section("Organização"){
-                    Button("Mover acima"){reviewToken{try $0.moveElement(selection,offset:-1,mode:mode)}}.disabled(compare)
-                    Button("Mover abaixo"){reviewToken{try $0.moveElement(selection,offset:1,mode:mode)}}.disabled(compare)
-                    Button("Remover exceção"){mutate{try $0.restoreLocal(selection,property)}}.disabled(selected?.origin.hasPrefix("element:") != true)
+                    Button(action:{reviewToken{try $0.moveElement(selection,offset:-1,mode:mode)}}){ editorLabel("Mover acima", symbol: "arrow.up.circle") }.disabled(compare)
+                    Button(action:{reviewToken{try $0.moveElement(selection,offset:1,mode:mode)}}){ editorLabel("Mover abaixo", symbol: "arrow.down.circle") }.disabled(compare)
+                    Button(action:{mutate{try $0.restoreLocal(selection,property)}}){ editorLabel("Remover exceção", symbol: "link.badge.minus") }.disabled(selected?.origin.hasPrefix("element:") != true)
                 }
             }
             .formStyle(.grouped)
@@ -307,9 +514,11 @@ struct PilotView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement:.navigationBarTrailing){
-                Menu("Histórico"){
-                    Button("Desfazer"){mutate{$0.undo()}}.disabled(engine.past.isEmpty)
-                    Button("Refazer"){mutate{$0.redo()}}.disabled(engine.future.isEmpty)
+                Menu {
+                    Button(action:{mutate{$0.undo()}}){ editorLabel("Desfazer", symbol: "arrow.uturn.backward") }.disabled(engine.past.isEmpty)
+                    Button(action:{mutate{$0.redo()}}){ editorLabel("Refazer", symbol: "arrow.uturn.forward") }.disabled(engine.future.isEmpty)
+                } label: {
+                    editorLabel("Histórico", symbol: "clock.arrow.trianglehead.counterclockwise.rotate.90")
                 }
             }
         }
