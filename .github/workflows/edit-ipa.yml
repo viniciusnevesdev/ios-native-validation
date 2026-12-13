@@ -39,16 +39,16 @@ jobs:
           ditto "$APP" ci-evidence/adhoc/Payload/Edit_IPA.app
           codesign --force --sign - ci-evidence/adhoc/Payload/Edit_IPA.app
           codesign --verify --strict --verbose=2 ci-evidence/adhoc/Payload/Edit_IPA.app 2>&1 | tee ci-evidence/adhoc-signature.txt
-          (cd ci-evidence/adhoc && zip -qry ../Edit_IPA-0.6.0-adhoc.ipa Payload)
+          (cd ci-evidence/adhoc && zip -qry ../Edit_IPA-0.7.0-adhoc.ipa Payload)
           rm -r ci-evidence/adhoc
-          shasum -a 256 ci-evidence/Edit_IPA-0.6.0-adhoc.ipa > ci-evidence/adhoc-sha256.txt
+          shasum -a 256 ci-evidence/Edit_IPA-0.7.0-adhoc.ipa > ci-evidence/adhoc-sha256.txt
       - uses: actions/upload-artifact@v4
         with:
           name: Edit_IPA-device
           path: |
             Edit_IPA_build_kit/ci-evidence/Edit_IPA-test-unsigned.ipa
             Edit_IPA_build_kit/ci-evidence/sha256.txt
-            Edit_IPA_build_kit/ci-evidence/Edit_IPA-0.6.0-adhoc.ipa
+            Edit_IPA_build_kit/ci-evidence/Edit_IPA-0.7.0-adhoc.ipa
             Edit_IPA_build_kit/ci-evidence/adhoc-sha256.txt
             Edit_IPA_build_kit/ci-evidence/adhoc-signature.txt
           retention-days: 7

@@ -53,7 +53,7 @@ public struct Engine: Codable {
     public private(set) var past: [Frame] = [], future: [Frame] = []
     public static let baselineId = "edit-ipa-pilot-baseline-005"
     public static let appId = "edit-ipa.pilot"
-    public static let appVersion = "0.6.0"
+    public static let appVersion = "0.7.0"
     public init() { let s = Self.fixture(); baseline = s; current = s }
     private static func legacyFixture() -> Snapshot {
         var tokens: [String:Token] = [

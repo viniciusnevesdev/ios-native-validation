@@ -1,38 +1,46 @@
 import XCTest
-
-final class EditorUITests: XCTestCase {
-    func testLiveRadiusAndScrollableSelection() throws {
+final class EditorUITests:XCTestCase {
+    func testHostLifecycleAndLiveEditing() throws {
         continueAfterFailure=false
         let app=XCUIApplication()
         app.launchArguments=["--ui-test","--ui-test-reset"]
         app.launch()
+        let close=app.buttons["editor.close"]
+        XCTAssertFalse(close.exists)
+        let settings=app.buttons["tab.settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout:15))
+        settings.tap()
+        let open=app.buttons["editor.open"]
+        if !open.isHittable {app.swipeUp()}
+        XCTAssertTrue(open.waitForExistence(timeout:10))
+        open.tap()
+        XCTAssertTrue(close.waitForExistence(timeout:10))
+        app.buttons["tab.home"].tap()
         let row=app.buttons["canvas.home.task2"]
-        let canvas=app.scrollViews["canvas.scroll"]
-        XCTAssertTrue(canvas.waitForExistence(timeout:15))
-        for _ in 0..<4 {if row.isHittable {break};canvas.swipeUp()}
-        XCTAssertTrue(row.isHittable)
+        for _ in 0..<4 {
+            if row.isHittable {break}
+            app.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.63)).press(forDuration:0.05,thenDragTo:app.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.29)))
+        }
+        XCTAssertTrue(row.isHittable,app.debugDescription)
         row.tap()
         let slider=app.sliders["editor.slider"]
-        XCTAssertTrue(slider.waitForExistence(timeout:10))
+        XCTAssertTrue(slider.waitForExistence(timeout:15),app.debugDescription)
         XCTAssertTrue(row.isHittable)
-        let original=row.value as? String
-        XCTAssertEqual(original,"18.00")
-        // The actual selected component exposes its resolved value, not the input's value.
+        let before=row.value as? String
+        XCTAssertEqual(before,"18.00")
         slider.adjust(toNormalizedSliderPosition:0.88)
-        let changed=NSPredicate(format:"value != %@",original ?? "")
-        expectation(for:changed,evaluatedWith:row)
+        expectation(for:NSPredicate(format:"value != %@",before ?? ""),evaluatedWith:row)
         waitForExpectations(timeout:10)
-        XCTAssertTrue(app.buttons["editor.save"].exists)
-        XCTAssertTrue(app.buttons["Original"].exists)
-        app.buttons["Original"].tap()
-        XCTAssertEqual(row.value as? String,original)
-        app.buttons["Editado"].tap()
-        XCTAssertNotEqual(row.value as? String,original)
-        app.buttons["editor.save"].tap()
-        XCTAssertFalse(app.buttons["editor.save"].exists)
-        let attachment=XCTAttachment(screenshot:app.screenshot())
-        attachment.name="Live editor after saving"
-        attachment.lifetime = .keepAlways
-        add(attachment)
+        let save=app.buttons["editor.save"]
+        XCTAssertTrue(save.exists)
+        let edited=XCTAttachment(screenshot:app.screenshot())
+        edited.name="Editor with live draft";edited.lifetime = .keepAlways;add(edited)
+        save.tap()
+        close.tap()
+        XCTAssertFalse(close.exists)
+        XCTAssertTrue(app.buttons["tab.settings"].exists)
+        XCTAssertFalse(app.staticTexts["INSPECTOR"].exists)
+        let host=XCTAttachment(screenshot:app.screenshot())
+        host.name="Host without editor";host.lifetime = .keepAlways;add(host)
     }
 }

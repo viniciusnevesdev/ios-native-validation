@@ -11,7 +11,14 @@ struct ExportDocument: FileDocument {
 }
 struct PilotView: View {
     @State private var engine=Engine()
-    @State private var editing=true
+    @State private var editing=false
+    @State private var hostDark=false
+    @State private var hostScreen="home"
+    @State private var exitConfirmation=false
+    @State private var layersPresented=false
+    @State private var inspectorGroup="Layout"
+    @State private var demoTaskDraft=""
+    @State private var demoAddedTasks:[String]=[]
     @State private var expanded=false
     @State private var demoModal=false
     @State private var demoReminders=true
@@ -82,6 +89,17 @@ struct PilotView: View {
     private var propertyType:String {engine.current.registry.components[engine.current.registry.elements[selection]?.component ?? ""]?.properties[property]?.type ?? "dimension"}
     private let legacyGlassProperties:Set<String> = ["glass_opacity","glass_blur","glass_edge"]
     private let legacyGlassTokens:Set<String> = ["glass.opacity","glass.blur","glass.edge"]
+    private let inspectorGroups=["Layout","Estilo","Conteúdo","Movimento"]
+    private func groupFor(_ key:String)->String {
+        if ["radius","spacing","nav_height","order"].contains(key) {return "Layout"}
+        if ["font_size","font_weight","text_color","icon","icon_size"].contains(key) {return "Conteúdo"}
+        if ["animation_ms","motion_curve"].contains(key) {return "Movimento"}
+        return "Estilo"
+    }
+    private var groupKeys:[String] {
+        let order=["radius","spacing","nav_height","order","color","material","glass_tint_mode","glass_tint","glass_interactive","active_color","inactive_color","gradient","opacity","border_width","border_color","shadow_radius","font_size","font_weight","text_color","icon","icon_size","animation_ms","motion_curve"]
+        return order.filter{propertyIDs.contains($0) && groupFor($0)==inspectorGroup}
+    }
     private var propertyIDs:[String] {
         let keys=engine.current.registry.components[engine.current.registry.elements[selection]?.component ?? ""]?.properties.keys.sorted() ?? []
         let style=resolvedText(selection,"material","solid")
@@ -89,18 +107,24 @@ struct PilotView: View {
             if legacyGlassProperties.contains(key) {return false}
             if key == "glass_tint" {return style != "solid" && resolvedText(selection,"glass_tint_mode","automatic")=="custom"}
             if ["glass_tint_mode","glass_interactive"].contains(key) {return style != "solid"}
-            if style != "solid" && ["gradient","border_width","border_color","shadow_radius","opacity"].contains(key) {return false}
+            if style != "solid" && ["color","gradient","border_width","border_color","shadow_radius","opacity"].contains(key) {return false}
+            let comp=engine.current.registry.elements[selection]?.component
+            if comp == "navigation" && ["text_color","spacing"].contains(key) {return false}
+            if key == "order" {return false}
             return true
         }
     }
     private var elements:[String] {active.orderedElements(screen:screen,mode:mode,original:compare)}
-    private func title(_ id:String)->String {engine.current.registry.elements[id]?.label ?? id}
+    private func title(_ id:String)->String {
+        ["home.confirm":"Nova tarefa","home.save":"Concluir","settings.save":"Concluir"][id] ?? engine.current.registry.elements[id]?.label ?? id
+    }
     private func refreshLinks() {
         allowedLinks=working.compatibleTokens(element:selection,property:property,scope:scope,mode:mode).filter{!legacyGlassTokens.contains($0)}
     }
     private func reload() {
         liveDraft=nil;candidate=nil;draftError="";link=""
-        if !propertyIDs.contains(property) {property=propertyIDs.first ?? "radius"}
+        if !propertyIDs.contains(property) {property=propertyIDs.contains("radius") ? "radius":propertyIDs.first ?? "radius"}
+        inspectorGroup=groupFor(property)
         if let r=selected {
             number=r.value.number ?? 14;hex=r.value.text ?? "#3478F6"
         }
@@ -112,6 +136,12 @@ struct PilotView: View {
         if let draft=liveDraft {staged=draft}
         liveDraft=nil
         return true
+    }
+    private func changeGroup(_ value:String) {
+        guard stageLive() else{return}
+        if let first=propertyIDs.first(where:{groupFor($0)==value}) {
+            inspectorGroup=value;property=first;reload()
+        }
     }
     private func changeProperty(_ value:String) {
         guard stageLive() else{return}
@@ -147,112 +177,141 @@ struct PilotView: View {
     private func persist(_ next:Engine) { do {let data=try next.saved();UserDefaults.standard.set(data,forKey:storageKey);engine=next;staged=nil;reload()} catch {message=error.localizedDescription} }
     private func mutate(_ action:(inout Engine)throws->Void) {do {var copy=working;try action(&copy);staged=copy;reload()}catch{draftError=error.localizedDescription} }
     private func saveDraft() {guard draftError.isEmpty else{return};persist(liveDraft ?? working)}
+    private func openEditor() {
+        hostScreen=screen;hostDark=dark;demoModal=false;editing=true;compare=false
+        inspectorOpen=false;previewLarge=false;property="radius";scope = .element
+        selection=screen+".header";reload()
+    }
+    private func requestExitEditor() {
+        if dirty || !draftError.isEmpty {exitConfirmation=true}
+        else {leaveEditor()}
+    }
+    private func leaveEditor() {
+        editing=false;inspectorOpen=false;compare=false;previewLarge=false
+        screen=hostScreen;dark=hostDark;demoModal=false;expanded=false;reload()
+    }
     private func discardDraft() {staged=nil;reload()}
     private func changes(_ next:Engine)->[String] {engine.current.registry.elements.keys.sorted().flatMap { id in ["color","radius","spacing"].compactMap { p in let a=try? engine.resolution(id,p,mode:mode);let b=try? next.resolution(id,p,mode:mode);return a != b ? "\(title(id)) · \(engine.current.registry.elements[id]?.screen ?? "") · \(p)" : nil } }}
     private func exportVisual(){do{document=ExportDocument(data:try PilotZIP.make(engine.exportFiles()));exportType = .zip;exportName="Edit_IPA-alteracoes";exporting=true}catch{message=error.localizedDescription}}
     private func exportFeedback(){let value=["schemaVersion":"1.0.0","id":UUID().uuidString,"appId":Engine.appId,"appVersion":Engine.appVersion,"platform":"ios","screen":screen,"element":selection,"property":property,"category":category,"description":feedback,"at":ISO8601DateFormatter().string(from:Date())];do{let data=try JSONEncoder().encode(value);document=ExportDocument(data:data);exportType = .json;exportName="Edit_IPA-avaliacao";showFeedback=false;exporting=true}catch{message=error.localizedDescription}}
     private func rgb(_ hex:String)->(Double,Double,Double){let n=UInt32(hex.dropFirst(),radix:16) ?? 0x3478F6;return(Double((n>>16)&255)/255,Double((n>>8)&255)/255,Double(n&255)/255)}
     private func foreground(_ rgb:(Double,Double,Double))->Color{func f(_ n:Double)->Double{n<=0.04045 ? n/12.92:pow((n+0.055)/1.055,2.4)};let l=0.2126*f(rgb.0)+0.7152*f(rgb.1)+0.0722*f(rgb.2);return l>0.179 ? .black:.white}
-    private func sample(_ id:String)->some View {let source=active;let h=(try? source.resolution(id,"color",mode:mode,original:compare).value.text) ?? "#3478F6";let r=(try? source.resolution(id,"radius",mode:mode,original:compare).value.number) ?? 14;let s=(try? source.resolution(id,"spacing",mode:mode,original:compare).value.number) ?? 10;let c=rgb(h);let fs=resolvedNumber(id,"font_size",17);let bw=resolvedNumber(id,"border_width",0);let sr=resolvedNumber(id,"shadow_radius",0);let opacity=resolvedNumber(id,"opacity",1);let bc=rgb(resolvedText(id,"border_color","#FFFFFF"));let weight:Font.Weight = ["regular":.regular,"medium":.medium,"semibold":.semibold,"bold":.bold][resolvedText(id,"font_weight","semibold")] ?? .semibold;let icon=resolvedText(id,"icon","none");let gradient=resolvedText(id,"gradient","none");let material=resolvedText(id,"material","solid");let duration=resolvedNumber(id,"animation_ms",0);let base=Color(red:c.0,green:c.1,blue:c.2);return Button{if editing {selectCanvas(id)}else{withAnimation(motion(id)){demoModal = id != "home.cancel"};status="Ação de demonstração: \(title(id))"}} label:{HStack{if icon != "none"{Image(icon).resizable().scaledToFit().frame(width:16,height:16)};Text(title(id))}.font(.system(size:CGFloat(fs * scaledFont / 17),weight:weight)).frame(maxWidth:.infinity,minHeight:44).padding(CGFloat(s)).foregroundStyle(material == "solid" || reduceTransparency ? foreground(c) : Color.primary).modifier(nativeGlass(id,solidColor:base)).overlay { if material == "solid" && gradient == "soft" { RoundedRectangle(cornerRadius:CGFloat(r)).fill(LinearGradient(colors:[.white.opacity(0.06),.clear,.black.opacity(0.06)],startPoint:.top,endPoint:.bottom)).allowsHitTesting(false) } }.overlay{RoundedRectangle(cornerRadius:CGFloat(r)).strokeBorder(Color(red:bc.0,green:bc.1,blue:bc.2),lineWidth:CGFloat(material == "solid" ? bw:0))}.opacity(material == "solid" ? opacity:1).shadow(radius:CGFloat(material == "solid" ? sr:0)).animation(reduceMotion ? nil : .easeInOut(duration:duration/1000),value:source.current).overlay{if editing && selection==id{RoundedRectangle(cornerRadius:CGFloat(r)).strokeBorder(Color.primary,lineWidth:2)}}}.buttonStyle(.plain).accessibilityAddTraits(editing && selection==id ? .isSelected:[])}
+    private func sample(_ id:String)->some View {let source=active;let h=(try? source.resolution(id,"color",mode:mode,original:compare).value.text) ?? "#3478F6";let r=(try? source.resolution(id,"radius",mode:mode,original:compare).value.number) ?? 14;let s=(try? source.resolution(id,"spacing",mode:mode,original:compare).value.number) ?? 10;let c=rgb(h);let fs=resolvedNumber(id,"font_size",17);let bw=resolvedNumber(id,"border_width",0);let sr=resolvedNumber(id,"shadow_radius",0);let opacity=resolvedNumber(id,"opacity",1);let bc=rgb(resolvedText(id,"border_color","#FFFFFF"));let weight:Font.Weight = ["regular":.regular,"medium":.medium,"semibold":.semibold,"bold":.bold][resolvedText(id,"font_weight","semibold")] ?? .semibold;let icon=resolvedText(id,"icon","none");let gradient=resolvedText(id,"gradient","none");let material=resolvedText(id,"material","solid");let duration=resolvedNumber(id,"animation_ms",0);let base=Color(red:c.0,green:c.1,blue:c.2);return Button{if editing {selectCanvas(id)}else{withAnimation(motion(id)){if id == "settings.save" {screen="home"} else if id == "home.save" {completedTasks.formUnion(engine.current.registry.elements.keys.filter{engine.current.registry.elements[$0]?.component=="taskrow"})} else {demoModal = id != "home.cancel"}};status="Ação de demonstração: \(title(id))"}} label:{HStack{if icon != "none"{Image(icon).resizable().scaledToFit().frame(width:16,height:16)};Text(title(id))}.font(.system(size:CGFloat(fs * scaledFont / 17),weight:weight)).frame(maxWidth:.infinity,minHeight:44).padding(CGFloat(s)).foregroundStyle(material == "solid" || reduceTransparency ? foreground(c) : Color.primary).modifier(nativeGlass(id,solidColor:base)).overlay { if material == "solid" && gradient == "soft" { RoundedRectangle(cornerRadius:CGFloat(r)).fill(LinearGradient(colors:[.white.opacity(0.06),.clear,.black.opacity(0.06)],startPoint:.top,endPoint:.bottom)).allowsHitTesting(false) } }.overlay{RoundedRectangle(cornerRadius:CGFloat(r)).strokeBorder(Color(red:bc.0,green:bc.1,blue:bc.2),lineWidth:CGFloat(material == "solid" ? bw:0))}.opacity(material == "solid" ? opacity:1).shadow(radius:CGFloat(material == "solid" ? sr:0)).animation(reduceMotion ? nil : .easeInOut(duration:duration/1000),value:source.current).overlay{if editing && selection==id{RoundedRectangle(cornerRadius:CGFloat(r)).strokeBorder(Color.primary,lineWidth:2)}}}.buttonStyle(.plain).accessibilityIdentifier("canvas."+id).accessibilityValue(editing && selection==id ? previewValue(id):"").accessibilityAddTraits(editing && selection==id ? .isSelected:[])}
     private func resolvedNumber(_ id:String,_ p:String,_ fallback:Double)->Double {(try? active.resolution(id,p,mode:mode,original:compare).value.number) ?? fallback}
     private func resolvedText(_ id:String,_ p:String,_ fallback:String)->String {(try? active.resolution(id,p,mode:mode,original:compare).value.text) ?? fallback}
     var body:some View {
-        NavigationStack {
-            GeometryReader { geo in
-                VStack(spacing:0) {
-                    VStack(spacing:8) {
-                        HStack {
-                            VStack(alignment:.leading,spacing:2) {
-                                Text("CANVAS").font(.caption2.weight(.heavy)).tracking(1.4)
-                                Text("Central · aplicativo de exemplo").font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Button { if stageLive(){dark.toggle();reload()} } label: {
-                                editorLabel(dark ? "Escuro":"Claro",symbol:"moon")
-                            }.font(.caption).buttonStyle(.bordered)
-                            Button { if stageLive(){editing.toggle();candidate=nil;reload()} } label: {
-                                Text(editing ? "Testar":"Selecionar").font(.caption.weight(.semibold))
-                            }.buttonStyle(.borderedProminent)
-                        }.padding(.horizontal,16)
-                        canvas
-                            .frame(height:max(190,min(geo.size.height * (editing && inspectorOpen ? (previewLarge ? 0.68:0.48) : (editing ? 0.68:0.83)),620)))
-                            .padding(.horizontal,14)
-                    }.padding(.top,8).padding(.bottom,12)
-                        .background(Color(uiColor:.secondarySystemGroupedBackground))
-                    if editing {
-                        VStack(alignment:.leading,spacing:6) {
-                            HStack {
-                                Text("EDITOR").font(.caption2.weight(.heavy)).tracking(1.4)
-                                Spacer()
-                                if inspectorOpen {
-                                    Button(previewLarge ? "Mais controles":"Ampliar prévia"){previewLarge.toggle();focusRequest += 1}.font(.caption)
-                                    Button("Fechar"){if stageLive(){inspectorOpen=false;reload()}}.font(.caption)
-                                } else {
-                                    Button {inspectorOpen=true;focusRequest += 1} label:{editorLabel("Editar",symbol:"slider.horizontal.3")}.font(.caption)
+        EditorWorkspace(
+            editing:editing,
+            inspectorVisible:inspectorOpen,
+            expandedPreview:previewLarge,
+            canvas: {canvas},
+            toolbar: {workspaceToolbar},
+            tools: {workspaceTools}
+        )
+        .background(Color(uiColor:.systemGroupedBackground))
+        .sheet(isPresented:$catalogPresented) {
+            NavigationStack {catalog.toolbar {ToolbarItem(placement:.cancellationAction){Button("Fechar"){catalogPresented=false}}}}
+                .sheet(isPresented:$showImpact,onDismiss:{candidate=nil}){impactView}
+        }
+        .sheet(isPresented:$layersPresented) {
+            NavigationStack {
+                List {
+                    ForEach(demoTabs,id:\.self){page in
+                        Section(tabName(page)){
+                            ForEach(engine.current.registry.elements.keys.sorted().filter{engine.current.registry.elements[$0]?.screen==page && $0 != "home.cancel"},id:\.self){id in
+                                Button {
+                                    if stageLive(){screen=page;selectCanvas(id);layersPresented=false;focusRequest += 1}
+                                } label:{
+                                    HStack {
+                                        Text(title(id)).foregroundStyle(.primary)
+                                        Spacer()
+                                        if id==selection {Text("Selecionado").font(.caption).foregroundStyle(.secondary)}
+                                    }
                                 }
                             }
-                            HStack {
-                                Text(title(selection)).font(.subheadline.weight(.semibold)).lineLimit(1)
-                                Spacer()
-                                Picker("Versão",selection:$compare){
-                                    Text("Editado").tag(false)
-                                    Text("Original").tag(true)
-                                }.pickerStyle(.segmented).frame(maxWidth:170)
-                            }
-                            if inspectorOpen {
-                                inspector
-                            } else {
-                                HStack(spacing:8) {
-                                    Button {catalogPresented=true} label: {editorLabel("Tokens",symbol:"square.grid.2x2")}.buttonStyle(.bordered).disabled(dirty || !draftError.isEmpty)
-                                    Button {if stageLive(){property="material";selectCanvas(screen+".nav",open:true)}} label: {editorLabel("Vidro",symbol:"rectangle.grid.2x2")}.buttonStyle(.bordered)
-                                    Button(action:exportVisual) {editorLabel("ZIP",symbol:"square.and.arrow.up")}.buttonStyle(.bordered).disabled(dirty || !draftError.isEmpty)
-                                }.font(.caption)
-                            }
-                            if !draftError.isEmpty {
-                                Text(draftError).font(.caption).foregroundStyle(.red).accessibilityIdentifier("editor.inlineError")
-                            }
-                            if dirty || !draftError.isEmpty {
-                                HStack {
-                                    Button("Descartar",role:.destructive,action:discardDraft).accessibilityIdentifier("editor.discard").buttonStyle(.bordered)
-                                    Spacer()
-                                    Button("Salvar ajustes",action:saveDraft).accessibilityIdentifier("editor.save").buttonStyle(.borderedProminent).disabled(!draftError.isEmpty || !dirty)
-                                }.font(.subheadline).accessibilityIdentifier("editor.pendingActions")
-                            }
-                        }.padding(.horizontal,12).padding(.vertical,8).frame(maxWidth:.infinity,alignment:.leading)
-                         .frame(maxHeight:inspectorOpen ? .infinity:nil)
-                         .background(Color(uiColor:.systemBackground))
-                    } else {
-                        Text("Modo teste · somente dados fictícios").font(.caption).foregroundStyle(.secondary).padding(12)
+                        }
                     }
-                    Spacer(minLength:0)
-                }
-            }.background(Color(uiColor:.systemGroupedBackground))
-            .navigationTitle("Edit_IPA").navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement:.navigationBarTrailing) {
-                    Menu {
-                        Button(action:{var copy=engine;copy.undo();persist(copy)}){ editorLabel("Desfazer",symbol:"arrow.uturn.backward") }.disabled(engine.past.isEmpty || dirty || !draftError.isEmpty)
-                        Button(action:{var copy=engine;copy.redo();persist(copy)}){ editorLabel("Refazer",symbol:"arrow.uturn.forward") }.disabled(engine.future.isEmpty || dirty || !draftError.isEmpty)
-                        Button(action:exportBase){ editorLabel("Exportar base original",symbol:"archivebox") }
-                        Button {showFeedback=true} label:{editorLabel("Avaliar editor",symbol:"bubble.left.and.exclamationmark.bubble.right")}
-                        Button(role:.destructive,action:{showRestore=true}){ editorLabel("Restaurar original",symbol:"arrow.counterclockwise") }.disabled(dirty || !draftError.isEmpty)
-                    } label:{editorLabel("Mais",symbol:"ellipsis.circle")}
-                }
-            }
-            .sheet(isPresented:$catalogPresented) {
-                NavigationStack {catalog.toolbar {ToolbarItem(placement:.cancellationAction){Button("Fechar"){catalogPresented=false}}}}.sheet(isPresented:$showImpact,onDismiss:{candidate=nil}){impactView}
-            }
+                }.navigationTitle("Camadas")
+                .toolbar {ToolbarItem(placement:.cancellationAction){Button("Fechar"){layersPresented=false}}}
+            }.presentationDetents([.medium,.large])
         }
+        .confirmationDialog("Sair do editor?",isPresented:$exitConfirmation,titleVisibility:.visible) {
+            Button("Salvar e sair"){saveDraft();if !dirty && draftError.isEmpty && message.isEmpty {leaveEditor()}}.disabled(!draftError.isEmpty)
+            Button("Descartar e sair",role:.destructive){discardDraft();leaveEditor()}
+            Button("Continuar editando",role:.cancel){}
+        } message:{Text("Existem ajustes ainda não salvos.")}
         .confirmationDialog("Restaurar configuração original?",isPresented:$showRestore,titleVisibility:.visible) {
             Button("Revisar restauração",role:.destructive){reviewToken{try $0.restoreAll()}}
             Button("Cancelar",role:.cancel){}
         } message: {Text("Você poderá revisar as alterações antes de aplicá-las.")}
 
-        .onAppear{dark=systemScheme == .dark;if ProcessInfo.processInfo.arguments.contains("--ui-test-reset"){UserDefaults.standard.removeObject(forKey:storageKey)};if let data=UserDefaults.standard.data(forKey:storageKey){do{let loaded=try Engine.load(data);if loaded.baseline != (try? JSONDecoder().decode(Engine.self,from:data).baseline) {UserDefaults.standard.set(data,forKey:storageKey+"-backup-040")};engine=loaded}catch{message="Sessão inválida; original mantido. "+error.localizedDescription}};reload()}
+        .onAppear{dark=systemScheme == .dark;hostDark=dark;if ProcessInfo.processInfo.arguments.contains("--ui-test-reset"){UserDefaults.standard.removeObject(forKey:storageKey)};if let data=UserDefaults.standard.data(forKey:storageKey){do{let loaded=try Engine.load(data);if loaded.baseline != (try? JSONDecoder().decode(Engine.self,from:data).baseline) {UserDefaults.standard.set(data,forKey:storageKey+"-backup-040")};engine=loaded}catch{message="Sessão inválida; original mantido. "+error.localizedDescription}};reload()}
         .sheet(isPresented:SwiftUI.Binding(get:{showImpact && !catalogPresented},set:{if !$0{showImpact=false;candidate=nil}})){impactView}
         .sheet(isPresented:$showFeedback){NavigationStack{Form{Picker("Categoria",selection:$category){ForEach(["bug","ergonomia","organização","recurso","sugestão"],id:\.self){Text($0)}};TextField("Descreva a dificuldade ou sugestão",text:$feedback,axis:.vertical);Text("Não inclua dados pessoais.").font(.footnote);Button("Exportar avaliação"){exportFeedback()}.disabled(feedback.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)}.navigationTitle("Avaliar editor").toolbar{ToolbarItem(placement:.cancellationAction){Button("Cancelar"){showFeedback=false}}}}}
         .fileExporter(isPresented:$exporting,document:document,contentType:exportType,defaultFilename:exportName){result in if case .failure(let error)=result{message=error.localizedDescription}}
         .alert("Edit_IPA",isPresented:SwiftUI.Binding(get:{!message.isEmpty},set:{if !$0{message=""}})){Button("OK"){message=""}}message:{Text(message)}
+    }
+    private var workspaceToolbar:some View {
+        VStack(spacing:6) {
+            HStack(spacing:10) {
+                Button(action:requestExitEditor) {
+                    HStack(spacing:5){smallIcon("xmark");Text("Sair")}
+                }.accessibilityIdentifier("editor.close")
+                Spacer()
+                Text("Edit_IPA").font(.subheadline.weight(.semibold))
+                Spacer()
+                Button {if stageLive(){layersPresented=true}} label:{smallIcon("square.grid.2x2")}.accessibilityLabel("Camadas")
+                Menu {
+                    Button("Tokens"){catalogPresented=true}.disabled(dirty || !draftError.isEmpty)
+                    Button("Desfazer"){var copy=engine;copy.undo();persist(copy)}.disabled(engine.past.isEmpty || dirty)
+                    Button("Refazer"){var copy=engine;copy.redo();persist(copy)}.disabled(engine.future.isEmpty || dirty)
+                    Button("Exportar ZIP",action:exportVisual).disabled(dirty || !draftError.isEmpty)
+                    Button("Exportar original",action:exportBase)
+                    Button("Avaliar editor"){showFeedback=true}
+                    Button("Restaurar original",role:.destructive){showRestore=true}.disabled(dirty || !draftError.isEmpty)
+                } label:{smallIcon("ellipsis.circle")}.accessibilityLabel("Mais opções")
+            }.font(.subheadline).buttonStyle(.plain)
+            HStack(spacing:8) {
+                Text(tabName(screen)).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                Spacer()
+                Button {if stageLive(){dark.toggle();reload()}} label:{Text(dark ? "Escuro":"Claro")}
+                    .font(.caption).buttonStyle(.bordered)
+                Picker("Versão",selection:$compare){Text("Editado").tag(false);Text("Original").tag(true)}
+                    .pickerStyle(.segmented).frame(maxWidth:168)
+                    .accessibilityIdentifier("editor.comparison")
+            }
+        }.padding(.horizontal,14).padding(.vertical,6)
+    }
+    private func smallIcon(_ name:String)->some View {
+        Image(iconAsset(name)).renderingMode(.template).resizable().scaledToFit()
+            .frame(width:16,height:16).frame(minWidth:32,minHeight:32)
+    }
+    private var workspaceTools:some View {
+        VStack(alignment:.leading,spacing:7) {
+            HStack {
+                VStack(alignment:.leading,spacing:2) {
+                    Text("INSPECTOR").font(.caption2.weight(.semibold)).tracking(1).foregroundStyle(.secondary)
+                    Text(title(selection)).font(.subheadline.weight(.semibold)).lineLimit(1)
+                }
+                Spacer()
+                if inspectorOpen {
+                    Button(previewLarge ? "Controles":"Ampliar"){previewLarge.toggle();focusRequest += 1}.font(.caption)
+                    Button {if stageLive(){inspectorOpen=false;reload()}} label:{smallIcon("xmark")}.accessibilityLabel("Recolher inspetor")
+                } else {
+                    Button("Propriedades"){inspectorOpen=true;focusRequest += 1}.font(.caption).buttonStyle(.bordered)
+                }
+            }
+            if inspectorOpen {inspector}
+            else {Text("Toque em um elemento ou abra Camadas.").font(.caption).foregroundStyle(.secondary)}
+            if !draftError.isEmpty {Text(draftError).font(.caption).foregroundStyle(.red).accessibilityIdentifier("editor.inlineError")}
+            if dirty || !draftError.isEmpty {
+                HStack{
+                    Button("Descartar",role:.destructive,action:discardDraft).buttonStyle(.bordered).accessibilityIdentifier("editor.discard")
+                    Spacer()
+                    Button("Salvar",action:saveDraft).buttonStyle(.borderedProminent).disabled(!draftError.isEmpty || !dirty).accessibilityIdentifier("editor.save")
+                }.font(.subheadline)
+            }
+        }.padding(.horizontal,14).padding(.vertical,9).background(Color(uiColor:.secondarySystemGroupedBackground))
     }
     private func selectCanvas(_ id:String,open:Bool=true) {
         guard engine.current.registry.elements[id] != nil,stageLive() else{return}
@@ -369,9 +428,9 @@ struct PilotView: View {
             ForEach(demoTabs,id:\.self){key in
                 Button {
                     withAnimation(motion(id)) {
-                        guard stageLive() else{return}
+                        if editing && !stageLive(){return}
                         screen=key;expanded=false;demoModal=false
-                        selectCanvas(key+".header",open:false)
+                        if editing {selectCanvas(key+".header",open:false)}
                     }
                 } label:{
                     VStack(spacing:3) {
@@ -380,10 +439,10 @@ struct PilotView: View {
                     }.frame(maxWidth:.infinity,minHeight:max(44,resolvedNumber(id,"nav_height",62)-12))
                     .foregroundStyle(canvasColor(id,key==screen ? "active_color":"inactive_color",key==screen ? "#2459AD":"#56647B"))
                     .background {if key==screen {RoundedRectangle(cornerRadius:resolvedNumber(id,"radius",18)).fill(canvasColor(id,"active_color","#2459AD").opacity(0.13))}}
-                }.buttonStyle(.plain).accessibilityAddTraits(key==screen ? .isSelected:[])
+                }.buttonStyle(.plain).accessibilityIdentifier("tab."+key).accessibilityAddTraits(key==screen ? .isSelected:[])
             }
         }.padding(6).frame(minHeight:resolvedNumber(id,"nav_height",62)).modifier(nativeGlass(id))
-            .overlay{selectedOutline(id)}.padding(.horizontal,8).padding(.bottom,7)
+             .overlay{selectedOutline(id)}.padding(.horizontal,8).padding(.bottom,7)
     }
     private var canvas:some View {
         let headerID=screen+".header"
@@ -392,17 +451,24 @@ struct PilotView: View {
                 ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment:.leading,spacing:8) {
-                        header(headerID,tabName(screen),"CENTRAL · ESPAÇO PESSOAL")
+                        header(headerID,tabName(screen),"CENTRAL")
                         if screen=="home" {
-                            summaryCard("home.summary","Hoje","3 de 5","Tarefas concluídas")
+                            summaryCard("home.summary","Hoje","\(completedTasks.count) de 5","Tarefas concluídas")
                             Text("Prioridades").font(.caption.weight(.semibold)).padding(.horizontal,6)
                             ForEach(rows,id:\.self){taskRow($0)}
                             HStack {sample("home.confirm").id("home.confirm");sample("home.save").id("home.save")}
-                        } else if screen=="items" {
-                            block("items.search",action:{demoSearch=""}) {
-                                HStack {canvasIcon("items.search","magnifyingglass");Text(editing ? "Buscar tarefas":(demoSearch.isEmpty ? "Buscar tarefas":demoSearch));Spacer()}
+                            if !demoAddedTasks.isEmpty {
+                                ForEach(Array(demoAddedTasks.enumerated()),id:\.offset){_,task in Text(task).padding(12).frame(maxWidth:.infinity,alignment:.leading).background(.thinMaterial,in:RoundedRectangle(cornerRadius:12))}
                             }
-                            if !editing {TextField("Filtrar tarefas",text:$demoSearch).textFieldStyle(.roundedBorder)}
+                        } else if screen=="items" {
+                            if editing {
+                                block("items.search") {HStack {canvasIcon("items.search","magnifyingglass");Text("Buscar tarefas");Spacer()}}
+                            } else {
+                                HStack {canvasIcon("items.search","magnifyingglass");TextField("Buscar tarefas",text:$demoSearch)}
+                                    .padding(resolvedNumber("items.search","spacing",12))
+                                    .foregroundStyle(canvasColor("items.search","text_color","#182B45"))
+                                    .modifier(nativeGlass("items.search"))
+                            }
                             ForEach(rows.filter{demoSearch.isEmpty || title($0).localizedCaseInsensitiveContains(demoSearch) || editing},id:\.self){taskRow($0)}
                         } else if screen=="insights" {
                             summaryCard("insights.progress","Esta semana","68%","Progresso de organização")
@@ -415,10 +481,21 @@ struct PilotView: View {
                             }
                             summaryCard("settings.appearance","Aparência",dark ? "Escuro":"Claro","Material e movimento")
                             sample("settings.save").id("settings.save")
+                            if !editing {
+                                Toggle("Modo escuro",isOn:SwiftUI.Binding(get:{dark},set:{dark=$0;hostDark=$0}))
+                                    .padding(14).background(.thinMaterial,in:RoundedRectangle(cornerRadius:14))
+                                Button(action:openEditor) {
+                                    HStack {
+                                        smallIcon("slider.horizontal.3")
+                                        Text("Editor de interface")
+                                        Spacer()
+                                        Text("Abrir").foregroundStyle(.secondary).font(.subheadline)
+                                    }.padding(10).frame(maxWidth:.infinity).background(.thinMaterial,in:RoundedRectangle(cornerRadius:14))
+                                }.buttonStyle(.plain).accessibilityIdentifier("editor.open")
+                            }
                         }
-                    }.padding(8).id(screen).transition(.opacity.combined(with:.move(edge:.trailing)))
+                    }.padding(16).id(screen).transition(.opacity.combined(with:.move(edge:.trailing)))
                 }
-                .accessibilityIdentifier("canvas.scroll")
                 .onChange(of:focusRequest){_ in
                     if !selection.hasSuffix(".nav"){ withAnimation(reduceMotion ? nil : .easeOut(duration:0.2)){proxy.scrollTo(selection,anchor:.center)} }
                 }
@@ -431,15 +508,16 @@ struct PilotView: View {
             if demoModal && !editing {
                 VStack(spacing:12){
                     Text("Nova tarefa").font(.headline)
-                    Text("Demonstração de abertura de painel").font(.caption)
-                    Button("Fechar"){withAnimation(motion(headerID)){demoModal=false}}.buttonStyle(.borderedProminent)
+                    TextField("Título",text:$demoTaskDraft).textFieldStyle(.roundedBorder)
+                    HStack {
+                        Button("Cancelar"){withAnimation(motion(headerID)){demoModal=false;demoTaskDraft=""}}
+                        Button("Adicionar"){withAnimation(motion(headerID)){demoAddedTasks.append(demoTaskDraft.trimmingCharacters(in:.whitespacesAndNewlines));demoTaskDraft="";demoModal=false}}.buttonStyle(.borderedProminent).disabled(demoTaskDraft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                    }
                 }.padding(24).background(.regularMaterial,in:RoundedRectangle(cornerRadius:20)).transition(.move(edge:.bottom).combined(with:.opacity))
             }
         }.background(canvasColor(headerID,"color",dark ? "#131B29":"#F0F3F8"))
             .environment(\.colorScheme,dark ? .dark:.light)
-            .clipShape(RoundedRectangle(cornerRadius:22))
-            .overlay{RoundedRectangle(cornerRadius:22).strokeBorder(Color.primary.opacity(0.28),lineWidth:1.5)}
-            .accessibilityIdentifier("demo.canvas")
+
     }
     private var impactView:some View {
         NavigationStack {
@@ -786,45 +864,90 @@ struct PilotView: View {
         } else if propertyType == "string" {
             TextField("Valor",text:liveText).textInputAutocapitalization(.characters).autocorrectionDisabled()
         } else {
-            HStack {
-                Text("Valor")
-                Spacer()
-                TextField("Valor",value:liveNumber,format:.number).keyboardType(.decimalPad).multilineTextAlignment(.trailing).monospacedDigit()
-            }
+            HStack(spacing:10) {
             Slider(value:SwiftUI.Binding(get:{min(max(number,numericRange.lowerBound),numericRange.upperBound)},set:{number=$0;updateLive()}),in:numericRange,step:numericStep)
                 .accessibilityLabel(propertyLabel(property)).accessibilityIdentifier("editor.slider")
+                TextField("Valor",value:liveNumber,format:.number).keyboardType(.decimalPad).multilineTextAlignment(.trailing).monospacedDigit()
+                    .frame(width:60).padding(6).background(Color(uiColor:.tertiarySystemGroupedBackground),in:RoundedRectangle(cornerRadius:6))
+            }
         }
     }
+    private func valueDescription(_ key:String)->String {
+        guard let v=try? active.resolution(selection,key,mode:mode,original:compare).value else{return "—"}
+        if let n=v.number {
+            if key=="animation_ms" {return String(format:"%.0f ms",n)}
+            if key=="opacity" {return String(format:"%.0f%%",n*100)}
+            return String(format:n.rounded()==n ? "%.0f":"%.2f",n)
+        }
+        let value=v.text ?? "—"
+        if key=="icon" {return OfficialIcons.entries.first(where:{$0.id==value})?.name ?? "Padrão"}
+        return ["solid":"Sólido","frosted":"Regular","clear":"Transparente","automatic":"Automática","custom":"Personalizada","on":"Ativo","off":"Inativo","none":"Nenhum","easeInOut":"Suave","easeOut":"Desaceleração","linear":"Linear","spring":"Mola","regular":"Regular","medium":"Médio","semibold":"Seminegrito","bold":"Negrito","soft":"Suave"][value] ?? value
+    }
     private var inspector:some View {
-        ScrollView {
-            VStack(alignment:.leading,spacing:12) {
-                Picker("Propriedade",selection:SwiftUI.Binding(get:{property},set:changeProperty)){
-                    ForEach(propertyIDs,id:\.self){editorLabel(propertyLabel($0),symbol:propertySymbol($0)).tag($0)}
-                }.pickerStyle(.menu).accessibilityIdentifier("editor.property")
-                Picker("Aplicar a",selection:liveScope){
+        VStack(spacing:7) {
+            Picker("Categoria",selection:SwiftUI.Binding(get:{inspectorGroup},set:changeGroup)){
+                ForEach(inspectorGroups.filter{g in propertyIDs.contains(where:{groupFor($0)==g})},id:\.self){Text($0).tag($0)}
+            }.pickerStyle(.segmented).accessibilityIdentifier("editor.group")
+            HStack {
+                Text("Escopo").font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Picker("Escopo",selection:liveScope){
                     ForEach(availableScopes,id:\.self){Text(scopeLabel($0)).tag($0)}
-                }.pickerStyle(.menu).accessibilityIdentifier("editor.scope")
-                Picker("Valor",selection:liveLink){
-                    Text("Personalizado").tag("")
-                    ForEach(allowedLinks,id:\.self){id in Text(working.current.tokens[id]?.label ?? id).tag(id)}
-                }.pickerStyle(.menu).accessibilityIdentifier("editor.token")
-                if link.isEmpty {propertyControl}
-                if property == "material" {Text("Liquid Glass nativo do iOS.").font(.caption).foregroundStyle(.secondary)}
-                if let draft=liveDraft {
-                    let count=working.impact(comparedTo:draft).count
-                    Text(count == 0 ? "Sem alteração visual neste escopo." : "Prévia ao vivo · \(count) propriedades/modos afetados").font(.caption).foregroundStyle(.secondary)
+                }.pickerStyle(.menu).font(.caption).tint(.primary).accessibilityIdentifier("editor.scope")
+            }
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment:.leading,spacing:0) {
+                        ForEach(groupKeys,id:\.self){key in
+                            Button {
+                                if property != key {changeProperty(key)}
+                            } label:{
+                                HStack(spacing:8) {
+                                    Text(propertyLabel(key)).font(.subheadline)
+                                    Spacer(minLength:6)
+                                    if engine.current.registry.components[engine.current.registry.elements[selection]?.component ?? ""]?.properties[key]?.type=="color" {
+                                        swatch(valueDescription(key),size:16)
+                                    }
+                                    Text(valueDescription(key)).font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
+                                }.padding(.horizontal,10).frame(minHeight:39)
+                                    .background(property==key ? Color.accentColor.opacity(0.10):Color.clear)
+                            }.buttonStyle(.plain).accessibilityIdentifier("property."+key).id(key)
+                            .accessibilityAddTraits(property==key ? .isSelected:[])
+                            if property==key {
+                                VStack(alignment:.leading,spacing:8) {
+                                    if !allowedLinks.isEmpty {
+                                        HStack {
+                                            Text("Vínculo").font(.caption).foregroundStyle(.secondary)
+                                            Spacer()
+                                            Picker("Vínculo",selection:liveLink){
+                                                Text("Valor direto").tag("")
+                                                ForEach(allowedLinks,id:\.self){id in Text(working.current.tokens[id]?.label ?? id).tag(id)}
+                                            }.pickerStyle(.menu).font(.caption).tint(.primary).accessibilityIdentifier("editor.token")
+                                        }
+                                    }
+                                    if link.isEmpty {propertyControl}
+                                    if let r=selected,let token=r.chain.last {
+                                        Text((working.current.tokens[token]?.label ?? token)+" · "+String(working.uses(token,mode:mode).count)+" usos")
+                                            .font(.caption2).foregroundStyle(.secondary)
+                                    }
+                                }.font(.subheadline).padding(.horizontal,10).padding(.bottom,9)
+                            }
+                            Divider()
+                        }
+                        DisclosureGroup("Organização e detalhes") {
+                            Text(scopeDescription).font(.caption)
+                            Toggle("Movimentos",isOn:$animatePreview).font(.caption)
+                            if engine.current.registry.elements[selection]?.component == "taskrow" {
+                                Button("Mover acima"){if stageLive(){mutate{try $0.moveElement(selection,offset:-1,mode:mode)}}}
+                                Button("Mover abaixo"){if stageLive(){mutate{try $0.moveElement(selection,offset:1,mode:mode)}}}
+                            }
+                            Button("Remover exceção"){if stageLive(){mutate{try $0.restoreLocal(selection,property)}}}.disabled(selected?.origin.hasPrefix("element:") != true)
+                        }.font(.caption).padding(10)
+                    }.background(Color(uiColor:.systemBackground),in:RoundedRectangle(cornerRadius:12))
                 }
-                DisclosureGroup("Detalhes e organização") {
-                    Text(scopeDescription).font(.caption)
-                    Toggle("Movimentos no canvas",isOn:$animatePreview).font(.caption)
-                    if ["button","taskrow"].contains(engine.current.registry.elements[selection]?.component ?? "") {
-                        Button("Mover acima"){if stageLive(){mutate{try $0.moveElement(selection,offset:-1,mode:mode)}}}
-                        Button("Mover abaixo"){if stageLive(){mutate{try $0.moveElement(selection,offset:1,mode:mode)}}}
-                    }
-                    Button("Remover exceção"){if stageLive(){mutate{try $0.restoreLocal(selection,property)}}}.disabled(selected?.origin.hasPrefix("element:") != true)
-                }.font(.caption)
-            }.padding(.vertical,4)
-        }.accessibilityIdentifier("editor.controls")
+                .onChange(of:property){key in proxy.scrollTo(key,anchor:.top)}
+            }
+        }
     }
 
 }
