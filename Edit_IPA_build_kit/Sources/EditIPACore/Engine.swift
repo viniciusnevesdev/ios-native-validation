@@ -53,7 +53,7 @@ public struct Engine: Codable {
     public private(set) var past: [Frame] = [], future: [Frame] = []
     public static let baselineId = "edit-ipa-pilot-baseline-005"
     public static let appId = "edit-ipa.pilot"
-    public static let appVersion = "0.5.1"
+    public static let appVersion = "0.6.0"
     public init() { let s = Self.fixture(); baseline = s; current = s }
     private static func legacyFixture() -> Snapshot {
         var tokens: [String:Token] = [
@@ -271,6 +271,41 @@ public struct Engine: Codable {
             guard let t=current.tokens[id], type == nil || t.type == type else {return false}
             return query.isEmpty || id.localizedCaseInsensitiveContains(query) || t.label.localizedCaseInsensitiveContains(query)
         }.sorted()
+    }
+    // Semantic role, not just storage type. A spacing token cannot become a radius.
+    public func compatibleTokens(element id:String, property p:String, scope:Scope, mode:String="light") -> [String] {
+        guard let e=current.registry.elements[id], let prop=current.registry.components[e.component]?.properties[p] else{return []}
+        let role:(String)->String = { name in ["color","text_color","border_color","active_color","inactive_color","glass_tint"].contains(name) ? "color":name }
+        let wanted=role(p)
+        var roles:[String:Set<String>]=[:]
+        for snapshot in [baseline,current] {
+            for (eid,element) in snapshot.registry.elements {
+                for key in snapshot.registry.components[element.component]?.properties.keys.sorted() ?? [] {
+                    for m in ["light","dark"] {
+                        if let r=try? Self.resolution(snapshot,element:eid,property:key,mode:m) {
+                            for token in r.chain {roles[token,default:[]].insert(role(key))}
+                        }
+                    }
+                }
+            }
+        }
+        let namespaces:[String:[String]]=["radius":["radius.","button.primary.radius","canvas.radius"],"spacing":["space.","spacing.","canvas.spacing"],"font_size":["typography.action.size","canvas.font","font.size."],"icon_size":["canvas.icon.size","icon.size."],"border_width":["border.action.width","border.width."],"shadow_radius":["shadow.action.radius","shadow.radius."],"opacity":["material.action.opacity","opacity."],"animation_ms":["motion.duration","animation.duration."],"motion_curve":["motion.curve"],"nav_height":["nav.height"],"font_weight":["typography.action.weight","font.weight."],"icon":["icon.action.symbol","icon.symbol."],"material":["glass.style"],"glass_interactive":["glass.interactive"],"glass_tint_mode":["glass.tint.mode"],"order":["order."],"gradient":["gradient."]]
+        return current.tokens.keys.sorted().filter { token in
+            guard current.tokens[token]?.type == prop.type else{return false}
+            if wanted != "color" {
+                if let existing=roles[token], !existing.isEmpty {
+                    guard existing == Set([wanted]) else{return false}
+                } else {
+                    guard (namespaces[wanted] ?? []).contains(where:{token == $0 || ($0.hasSuffix(".") && token.hasPrefix($0))}) else{return false}
+                }
+            }
+            for m in ["light","dark"] {
+                guard let v=try? Self.resolve(.init(ref:token),prop.type,current,m,[]).0, Self.validProperty(p,v) else{return false}
+            }
+            var trial=self
+            do {try trial.edit(element:id,property:p,scope:scope,binding:.init(ref:token),mode:mode);return true}
+            catch{return false}
+        }
     }
     public func references(to id: String) -> [String] {
         var refs=[String]()

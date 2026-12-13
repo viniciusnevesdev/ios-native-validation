@@ -58,4 +58,33 @@ final class EngineTests:XCTestCase {
         XCTAssertEqual(try migrated.resolution("home.nav","glass_interactive").value,.string("on"))
         XCTAssertEqual(try Engine.load(migrated.saved()).current,migrated.current)
     }
+    func testSemanticCompatibleTokens() throws {
+        let e=Engine()
+        let radius=e.compatibleTokens(element:"home.save",property:"radius",scope:.element)
+        XCTAssertTrue(radius.contains("radius.medium"))
+        XCTAssertTrue(radius.contains("canvas.radius"))
+        XCTAssertFalse(radius.contains("space.medium"))
+        XCTAssertFalse(radius.contains("canvas.icon.size"))
+        XCTAssertFalse(radius.contains("palette.blue"))
+        let colors=e.compatibleTokens(element:"home.save",property:"color",scope:.element)
+        XCTAssertTrue(colors.contains("palette.blue"))
+        XCTAssertFalse(colors.contains("radius.medium"))
+        let style=e.compatibleTokens(element:"home.nav",property:"material",scope:.element)
+        XCTAssertTrue(style.contains("glass.style"))
+        XCTAssertFalse(style.contains("motion.curve"))
+        let shared=e.compatibleTokens(element:"home.save",property:"radius",scope:.token)
+        XCTAssertFalse(shared.contains("radius.medium"))
+        XCTAssertFalse(shared.contains("button.primary.radius"))
+    }
+    func testPreviewIsIsolatedUntilSaved() throws {
+        let saved=Engine()
+        var draft=saved
+        try draft.edit(element:"home.task2",property:"radius",scope:.element,binding:.init(value:.number(27)))
+        XCTAssertEqual(try draft.resolution("home.task2","radius").value,.number(27))
+        XCTAssertNotEqual(try saved.resolution("home.task2","radius").value,.number(27))
+        try draft.edit(element:"home.nav",property:"material",scope:.element,binding:.init(value:.string("clear")))
+        XCTAssertEqual(try draft.resolution("home.nav","material").value,.string("clear"))
+        XCTAssertEqual(try draft.resolution("home.task2","radius").value,.number(27))
+        XCTAssertEqual(try Engine.load(draft.saved()).current,draft.current)
+    }
 }

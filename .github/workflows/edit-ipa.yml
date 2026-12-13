@@ -8,7 +8,7 @@ permissions:
 jobs:
   validate:
     runs-on: xcode-27
-    timeout-minutes: 15
+    timeout-minutes: 22
     defaults:
       run:
         working-directory: Edit_IPA_build_kit
@@ -39,16 +39,16 @@ jobs:
           ditto "$APP" ci-evidence/adhoc/Payload/Edit_IPA.app
           codesign --force --sign - ci-evidence/adhoc/Payload/Edit_IPA.app
           codesign --verify --strict --verbose=2 ci-evidence/adhoc/Payload/Edit_IPA.app 2>&1 | tee ci-evidence/adhoc-signature.txt
-          (cd ci-evidence/adhoc && zip -qry ../Edit_IPA-0.5.1-adhoc.ipa Payload)
+          (cd ci-evidence/adhoc && zip -qry ../Edit_IPA-0.6.0-adhoc.ipa Payload)
           rm -r ci-evidence/adhoc
-          shasum -a 256 ci-evidence/Edit_IPA-0.5.1-adhoc.ipa > ci-evidence/adhoc-sha256.txt
+          shasum -a 256 ci-evidence/Edit_IPA-0.6.0-adhoc.ipa > ci-evidence/adhoc-sha256.txt
       - uses: actions/upload-artifact@v4
         with:
           name: Edit_IPA-device
           path: |
             Edit_IPA_build_kit/ci-evidence/Edit_IPA-test-unsigned.ipa
             Edit_IPA_build_kit/ci-evidence/sha256.txt
-            Edit_IPA_build_kit/ci-evidence/Edit_IPA-0.5.1-adhoc.ipa
+            Edit_IPA_build_kit/ci-evidence/Edit_IPA-0.6.0-adhoc.ipa
             Edit_IPA_build_kit/ci-evidence/adhoc-sha256.txt
             Edit_IPA_build_kit/ci-evidence/adhoc-signature.txt
           retention-days: 7
@@ -75,6 +75,12 @@ jobs:
           sleep 2
           xcrun simctl io "$ID" screenshot --display=1 ci-evidence/dark.png
           xcrun simctl terminate "$ID" local.edit-ipa.pilot
+      - name: Interactive simulator acceptance
+        timeout-minutes: 8
+        run: |
+          set -euo pipefail
+          ID=$(cat ci-evidence/simulator-id.txt)
+          xcodebuild -project Edit_IPA.xcodeproj -scheme Edit_IPA -configuration Debug -destination "platform=iOS Simulator,id=$ID" -derivedDataPath "$RUNNER_TEMP/editipa-sim" -parallel-testing-enabled NO -resultBundlePath "$PWD/ci-evidence/ui-tests.xcresult" CODE_SIGNING_ALLOWED=NO test 2>&1 | tee ci-evidence/ui-tests.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
