@@ -51,9 +51,9 @@ public struct Engine: Codable {
     public let baseline: Snapshot
     public private(set) var current: Snapshot
     public private(set) var past: [Frame] = [], future: [Frame] = []
-    public static let baselineId = "edit-ipa-pilot-baseline-004"
+    public static let baselineId = "edit-ipa-pilot-baseline-005"
     public static let appId = "edit-ipa.pilot"
-    public static let appVersion = "0.5.0"
+    public static let appVersion = "0.5.1"
     public init() { let s = Self.fixture(); baseline = s; current = s }
     private static func legacyFixture() -> Snapshot {
         var tokens: [String:Token] = [
@@ -84,7 +84,7 @@ public struct Engine: Codable {
         registry.components["button"]?.properties["order"] = .init(type:"number",binding:.init(value:.number(0)))
         return Snapshot(tokens:tokens,registry:registry,overrides:[])
     }
-    public static func fixture() -> Snapshot {
+    private static func canvasFixtureV004() -> Snapshot {
         var s=legacyFixture()
         func token(_ id:String,_ type:String,_ label:String,_ value:JSON,_ dark:JSON?=nil) {
             s.tokens[id] = .init(type:type,label:label,default:.init(value:value),modes:dark.map{["dark":.init(value:$0)]})
@@ -140,10 +140,39 @@ public struct Engine: Codable {
         element("settings","appearance","panel","Aparência")
         return s
     }
+    public static func fixture() -> Snapshot {
+        var s=canvasFixtureV004()
+        s.tokens["glass.interactive"] = .init(type:"string",label:"Interatividade do vidro",default:.init(value:.string("on")))
+        s.tokens["glass.tint.mode"] = .init(type:"string",label:"Modo da tonalidade",default:.init(value:.string("automatic")))
+        for id in ["panel","navigation","button"] {
+            s.registry.components[id]?.properties["glass_interactive"] = .init(type:"string",binding:.init(ref:"glass.interactive"))
+            s.registry.components[id]?.properties["glass_tint_mode"] = .init(type:"string",binding:.init(ref:"glass.tint.mode"))
+            s.registry.components[id]?.properties["glass_tint"] = .init(type:"color",binding:.init(ref:"glass.tint"))
+        }
+        return s
+    }
+    // Additive migration: preserve all old IDs, bindings and history. Optical imitation values remain historical.
+    private static func upgradeGlass(_ old:Snapshot) throws -> Snapshot {
+        let base=canvasFixtureV004(); let next=fixture()
+        guard old.registry.elements==base.registry.elements,old.registry.screens==base.registry.screens else {throw EngineError.invalid("Baseline antigo incompatível")}
+        var result=old
+        for (id,t) in next.tokens where base.tokens[id]==nil {
+            guard result.tokens[id]==nil else{throw EngineError.invalid("Colisão de token: "+id)}
+            result.tokens[id]=t
+        }
+        for (id,c) in next.registry.components {
+            for (key,prop) in c.properties where base.registry.components[id]?.properties[key]==nil {
+                guard result.registry.components[id]?.properties[key]==nil else{throw EngineError.invalid("Colisão de propriedade: "+key)}
+                result.registry.components[id]?.properties[key]=prop
+            }
+        }
+        try validate(result)
+        return result
+    }
     // Migration keeps the old history intact, grafting each old snapshot onto the expanded fixture.
     private static func upgraded(_ old:Snapshot) throws -> Snapshot {
         let base=legacyFixture()
-        var new=fixture()
+        var new=canvasFixtureV004()
         guard old.registry.elements == base.registry.elements,old.registry.screens == base.registry.screens,
               Set(old.registry.components.keys)==Set(base.registry.components.keys),Set(old.registry.variants.keys)==Set(base.registry.variants.keys) else {throw EngineError.invalid("Sessão antiga incompatível")}
         for key in base.tokens.keys {new.tokens.removeValue(forKey:key)}
@@ -154,8 +183,7 @@ public struct Engine: Codable {
         for (key,value) in old.registry.components {new.registry.components[key]=value}
         for (key,value) in old.registry.variants {new.registry.variants[key]=value}
         new.overrides=old.overrides
-        try validate(new)
-        return new
+        return try upgradeGlass(new)
     }
     private static func valid(_ value: JSON, _ type: String) -> Bool {
         if type == "color", let s = value.text { return s.range(of:"^#[0-9A-Fa-f]{6}$",options:.regularExpression) != nil }
@@ -178,7 +206,9 @@ public struct Engine: Codable {
         case "opacity": return v.number.map{(0.85...1).contains($0)} ?? false
         case "icon": return v.text == "none" || OfficialIcons.ids.contains(v.text ?? "")
         case "gradient": return ["none","soft"].contains(v.text ?? "")
-        case "material": return ["solid","frosted"].contains(v.text ?? "")
+        case "material": return ["solid","frosted","clear"].contains(v.text ?? "")
+        case "glass_interactive": return ["on","off"].contains(v.text ?? "")
+        case "glass_tint_mode": return ["automatic","custom"].contains(v.text ?? "")
         case "animation_ms": return v.number.map{(0...500).contains($0)} ?? false
         case "order": return v.number.map{(0...100).contains($0) && $0.rounded() == $0} ?? false
         default:return true
@@ -335,7 +365,7 @@ public struct Engine: Codable {
     public static func load(_ data: Data) throws -> Engine {
         let e=try JSONDecoder().decode(Engine.self,from:data)
         guard e.current == (e.past.last?.snapshot ?? e.baseline) else {throw EngineError.invalid("Histórico inconsistente")}
-        if e.baseline == legacyFixture() {
+        if e.baseline == legacyFixture() || e.baseline == canvasFixtureV004() {
             var previous=e.baseline
             for frame in e.past+e.future.reversed() {
                 guard try diff(previous,frame.snapshot)==frame.transaction.changes else {throw EngineError.invalid("Histórico antigo inconsistente")}
@@ -345,7 +375,7 @@ public struct Engine: Codable {
             var last=result.baseline
             var frames:[Frame]=[]
             for frame in e.past+e.future.reversed() {
-                let upgraded=try upgraded(frame.snapshot)
+                let upgraded = try e.baseline == legacyFixture() ? Self.upgraded(frame.snapshot) : Self.upgradeGlass(frame.snapshot)
                 let transaction=Transaction(id:frame.transaction.id,at:frame.transaction.at,changes:try diff(last,upgraded))
                 frames.append(.init(snapshot:upgraded,transaction:transaction))
                 last=upgraded
@@ -365,6 +395,21 @@ public struct Engine: Codable {
         return e
     }
 
+    // Test fixture: construct a genuine 004 serialized session, with an undone future frame.
+    static func legacyGlassSessionForTests() throws -> Data {
+        let base=canvasFixtureV004()
+        var edited=base
+        edited.tokens["glass.blur"]?.default = .init(value:.number(20))
+        let tx=Transaction(id:UUID().uuidString,at:"2026-12-12T00:00:00Z",changes:try diff(base,edited))
+        // Decode the legacy shape instead of adding a second initializer to Engine.
+        let original=try JSONSerialization.jsonObject(with:JSONEncoder().encode(Engine())) as! [String:Any]
+        var data=original
+        data["baseline"]=try JSONSerialization.jsonObject(with:JSONEncoder().encode(base))
+        data["current"]=data["baseline"]
+        data["past"]=[]
+        data["future"]=try JSONSerialization.jsonObject(with:JSONEncoder().encode([Frame(snapshot:edited,transaction:tx)]))
+        return try JSONSerialization.data(withJSONObject:data)
+    }
     public func baselineFiles() throws -> [String:Data] { try Engine().exportFiles() }
     public func exportFiles() throws -> [String:Data] {
         try Self.validate(current); let enc=JSONEncoder(); enc.outputFormatting=[.prettyPrinted,.sortedKeys,.withoutEscapingSlashes]

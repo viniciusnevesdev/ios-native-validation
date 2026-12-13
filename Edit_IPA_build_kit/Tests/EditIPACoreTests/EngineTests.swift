@@ -41,4 +41,21 @@ final class EngineTests:XCTestCase {
         XCTAssertEqual(e.orderedElements(screen:"items").filter{e.current.registry.elements[$0]?.component == "taskrow"},[rows[1],rows[0],rows[2]])
         XCTAssertThrowsError(try e.moveElement("items.nav",offset:1))
     }
+    func testNativeGlassTokensAndLegacyMigration() throws {
+        var e=Engine()
+        try e.setToken("glass.style",binding:.init(value:.string("clear")))
+        try e.setToken("glass.interactive",binding:.init(value:.string("off")))
+        try e.setToken("glass.tint.mode",binding:.init(value:.string("custom")))
+        XCTAssertEqual(try e.resolution("home.nav","material").value,.string("clear"))
+        XCTAssertEqual(try e.resolution("home.summary","glass_interactive").value,.string("off"))
+        XCTAssertEqual(try e.resolution("home.nav","glass_tint_mode").value,.string("custom"))
+        XCTAssertThrowsError(try e.setToken("glass.interactive",binding:.init(value:.string("invalid"))))
+        var migrated=try Engine.load(Engine.legacyGlassSessionForTests())
+        XCTAssertEqual(migrated.current,migrated.baseline)
+        XCTAssertEqual(migrated.future.count,1)
+        migrated.redo()
+        XCTAssertEqual(try migrated.resolution("home.nav","glass_blur").value,.number(20))
+        XCTAssertEqual(try migrated.resolution("home.nav","glass_interactive").value,.string("on"))
+        XCTAssertEqual(try Engine.load(migrated.saved()).current,migrated.current)
+    }
 }

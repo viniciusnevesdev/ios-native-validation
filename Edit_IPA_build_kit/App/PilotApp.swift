@@ -65,7 +65,19 @@ struct PilotView: View {
     private var active:Engine { candidate ?? engine }
     private var selected:Resolution? { try? engine.resolution(selection,property,mode:mode) }
     private var propertyType:String {engine.current.registry.components[engine.current.registry.elements[selection]?.component ?? ""]?.properties[property]?.type ?? "dimension"}
-    private var propertyIDs:[String] {engine.current.registry.components[engine.current.registry.elements[selection]?.component ?? ""]?.properties.keys.sorted() ?? []}
+    private let legacyGlassProperties:Set<String> = ["glass_opacity","glass_blur","glass_edge"]
+    private let legacyGlassTokens:Set<String> = ["glass.opacity","glass.blur","glass.edge"]
+    private var propertyIDs:[String] {
+        let keys=engine.current.registry.components[engine.current.registry.elements[selection]?.component ?? ""]?.properties.keys.sorted() ?? []
+        let style=resolvedText(selection,"material","solid")
+        return keys.filter { key in
+            if legacyGlassProperties.contains(key) {return false}
+            if key == "glass_tint" {return style != "solid" && resolvedText(selection,"glass_tint_mode","automatic")=="custom"}
+            if ["glass_tint_mode","glass_interactive"].contains(key) {return style != "solid"}
+            if style != "solid" && ["gradient","border_width","border_color","shadow_radius","opacity"].contains(key) {return false}
+            return true
+        }
+    }
     private var elements:[String] {active.orderedElements(screen:screen,mode:mode,original:compare)}
     private func title(_ id:String)->String {engine.current.registry.elements[id]?.label ?? id}
     private func reload() { if !propertyIDs.contains(property) { property=propertyIDs.first ?? "radius" }; if let r=selected {number=r.value.number ?? 14;hex=r.value.text ?? "#3478F6"; if r.chain.isEmpty && scope == .token {scope = .element}};link="";candidate=nil }
@@ -77,7 +89,7 @@ struct PilotView: View {
     private func exportFeedback(){let value=["schemaVersion":"1.0.0","id":UUID().uuidString,"appId":Engine.appId,"appVersion":Engine.appVersion,"platform":"ios","screen":screen,"element":selection,"property":property,"category":category,"description":feedback,"at":ISO8601DateFormatter().string(from:Date())];do{let data=try JSONEncoder().encode(value);document=ExportDocument(data:data);exportType = .json;exportName="Edit_IPA-avaliacao";showFeedback=false;exporting=true}catch{message=error.localizedDescription}}
     private func rgb(_ hex:String)->(Double,Double,Double){let n=UInt32(hex.dropFirst(),radix:16) ?? 0x3478F6;return(Double((n>>16)&255)/255,Double((n>>8)&255)/255,Double(n&255)/255)}
     private func foreground(_ rgb:(Double,Double,Double))->Color{func f(_ n:Double)->Double{n<=0.04045 ? n/12.92:pow((n+0.055)/1.055,2.4)};let l=0.2126*f(rgb.0)+0.7152*f(rgb.1)+0.0722*f(rgb.2);return l>0.179 ? .black:.white}
-    private func sample(_ id:String)->some View {let source=active;let h=(try? source.resolution(id,"color",mode:mode,original:compare).value.text) ?? "#3478F6";let r=(try? source.resolution(id,"radius",mode:mode,original:compare).value.number) ?? 14;let s=(try? source.resolution(id,"spacing",mode:mode,original:compare).value.number) ?? 10;let c=rgb(h);let fs=resolvedNumber(id,"font_size",17);let bw=resolvedNumber(id,"border_width",0);let sr=resolvedNumber(id,"shadow_radius",0);let opacity=resolvedNumber(id,"opacity",1);let bc=rgb(resolvedText(id,"border_color","#FFFFFF"));let weight:Font.Weight = ["regular":.regular,"medium":.medium,"semibold":.semibold,"bold":.bold][resolvedText(id,"font_weight","semibold")] ?? .semibold;let icon=resolvedText(id,"icon","none");let gradient=resolvedText(id,"gradient","none");let material=resolvedText(id,"material","solid");let duration=resolvedNumber(id,"animation_ms",0);let base=Color(red:c.0,green:c.1,blue:c.2);return Button{if editing {selection=id;reload();inspectorOpen=true}else{withAnimation(motion(id)){demoModal = id != "home.cancel"};status="Ação de demonstração: \(title(id))"}} label:{HStack{if icon != "none"{Image(icon).resizable().scaledToFit().frame(width:16,height:16)};Text(title(id))}.font(.system(size:CGFloat(fs * scaledFont / 17),weight:weight)).frame(maxWidth:.infinity,minHeight:44).padding(CGFloat(s)).foregroundStyle(foreground(c)).background { ZStack { if material == "frosted" && !reduceTransparency { RoundedRectangle(cornerRadius:CGFloat(r)).fill(.ultraThinMaterial) }; RoundedRectangle(cornerRadius:CGFloat(r)).fill(base.opacity(material == "frosted" && !reduceTransparency ? 0.92:1)); if gradient == "soft" { RoundedRectangle(cornerRadius:CGFloat(r)).fill(LinearGradient(colors:[.white.opacity(0.06),.clear,.black.opacity(0.06)],startPoint:.top,endPoint:.bottom)) } } }.overlay{RoundedRectangle(cornerRadius:CGFloat(r)).strokeBorder(Color(red:bc.0,green:bc.1,blue:bc.2),lineWidth:CGFloat(bw))}.opacity(opacity).shadow(radius:CGFloat(sr)).animation(reduceMotion ? nil : .easeInOut(duration:duration/1000),value:source.current).overlay{if editing && selection==id{RoundedRectangle(cornerRadius:CGFloat(r)).strokeBorder(Color.primary,lineWidth:2)}}}.buttonStyle(.plain).accessibilityAddTraits(editing && selection==id ? .isSelected:[])}
+    private func sample(_ id:String)->some View {let source=active;let h=(try? source.resolution(id,"color",mode:mode,original:compare).value.text) ?? "#3478F6";let r=(try? source.resolution(id,"radius",mode:mode,original:compare).value.number) ?? 14;let s=(try? source.resolution(id,"spacing",mode:mode,original:compare).value.number) ?? 10;let c=rgb(h);let fs=resolvedNumber(id,"font_size",17);let bw=resolvedNumber(id,"border_width",0);let sr=resolvedNumber(id,"shadow_radius",0);let opacity=resolvedNumber(id,"opacity",1);let bc=rgb(resolvedText(id,"border_color","#FFFFFF"));let weight:Font.Weight = ["regular":.regular,"medium":.medium,"semibold":.semibold,"bold":.bold][resolvedText(id,"font_weight","semibold")] ?? .semibold;let icon=resolvedText(id,"icon","none");let gradient=resolvedText(id,"gradient","none");let material=resolvedText(id,"material","solid");let duration=resolvedNumber(id,"animation_ms",0);let base=Color(red:c.0,green:c.1,blue:c.2);return Button{if editing {selection=id;reload();inspectorOpen=true}else{withAnimation(motion(id)){demoModal = id != "home.cancel"};status="Ação de demonstração: \(title(id))"}} label:{HStack{if icon != "none"{Image(icon).resizable().scaledToFit().frame(width:16,height:16)};Text(title(id))}.font(.system(size:CGFloat(fs * scaledFont / 17),weight:weight)).frame(maxWidth:.infinity,minHeight:44).padding(CGFloat(s)).foregroundStyle(material == "solid" || reduceTransparency ? foreground(c) : Color.primary).modifier(nativeGlass(id,solidColor:base)).overlay { if material == "solid" && gradient == "soft" { RoundedRectangle(cornerRadius:CGFloat(r)).fill(LinearGradient(colors:[.white.opacity(0.06),.clear,.black.opacity(0.06)],startPoint:.top,endPoint:.bottom)).allowsHitTesting(false) } }.overlay{RoundedRectangle(cornerRadius:CGFloat(r)).strokeBorder(Color(red:bc.0,green:bc.1,blue:bc.2),lineWidth:CGFloat(material == "solid" ? bw:0))}.opacity(material == "solid" ? opacity:1).shadow(radius:CGFloat(material == "solid" ? sr:0)).animation(reduceMotion ? nil : .easeInOut(duration:duration/1000),value:source.current).overlay{if editing && selection==id{RoundedRectangle(cornerRadius:CGFloat(r)).strokeBorder(Color.primary,lineWidth:2)}}}.buttonStyle(.plain).accessibilityAddTraits(editing && selection==id ? .isSelected:[])}
     private func resolvedNumber(_ id:String,_ p:String,_ fallback:Double)->Double {(try? active.resolution(id,p,mode:mode,original:compare).value.number) ?? fallback}
     private func resolvedText(_ id:String,_ p:String,_ fallback:String)->String {(try? active.resolution(id,p,mode:mode,original:compare).value.text) ?? fallback}
     var body:some View {
@@ -120,7 +132,7 @@ struct PilotView: View {
                             }
                             HStack(spacing:8) {
                                 Button {catalogPresented=true} label: {editorLabel("Tokens",symbol:"square.grid.2x2")}.buttonStyle(.bordered)
-                                Button {selectCanvas(screen+".nav", open:true)} label: {editorLabel("Barra",symbol:"rectangle.grid.2x2")}.buttonStyle(.bordered)
+                                Button {property="material";selectCanvas(screen+".nav", open:true)} label: {editorLabel("Vidro",symbol:"rectangle.grid.2x2")}.buttonStyle(.bordered)
                                 Button(action:exportVisual) {editorLabel("ZIP",symbol:"square.and.arrow.up")}.buttonStyle(.bordered)
                             }.font(.caption)
                             Toggle("Comparar com original",isOn:$compare).font(.caption)
@@ -195,24 +207,13 @@ struct PilotView: View {
         default:return .easeInOut(duration:d)
         }
     }
-    private func glassBackground(_ id:String)->some View {
-        let radius=resolvedNumber(id,"radius",18)
-        let shape=RoundedRectangle(cornerRadius:radius)
-        let frosted=resolvedText(id,"material","solid") == "frosted" && !reduceTransparency
-        let tint=canvasColor(id,"glass_tint","#B7C9E3")
-        let opacity=resolvedNumber(id,"glass_opacity",0.22)
-        let blur=resolvedNumber(id,"glass_blur",14)
-        let edge=resolvedNumber(id,"glass_edge",0.55)
-        return ZStack {
-            shape.fill(canvasColor(id,"color","#FFFFFF").opacity(frosted ? 0.42:1))
-            if frosted {
-                shape.fill(.ultraThinMaterial)
-                shape.fill(tint.opacity(opacity))
-                LinearGradient(colors:[.white.opacity(0.32),tint.opacity(0.20),.clear],startPoint:.topLeading,endPoint:.bottomTrailing)
-                    .blur(radius:blur).clipShape(shape).allowsHitTesting(false)
-                shape.strokeBorder(LinearGradient(colors:[.white.opacity(edge),.clear,.white.opacity(edge*0.5)],startPoint:.top,endPoint:.bottom),lineWidth:1)
-            }
-        }.clipShape(shape)
+    private func nativeGlass(_ id:String,solidColor:Color?=nil)->NativeGlassSurface {
+        let style=resolvedText(id,"material","solid")
+        let tintMode=resolvedText(id,"glass_tint_mode","automatic")
+        return NativeGlassSurface(style:style, tint:tintMode == "custom" ? canvasColor(id,"glass_tint","#B7C9E3") : nil,
+                                  interactive:resolvedText(id,"glass_interactive","on") == "on",
+                                  radius:resolvedNumber(id,"radius",18), solid:solidColor ?? canvasColor(id,"color",dark ? "#253449":"#FFFFFF"),
+                                  reduceTransparency:reduceTransparency)
     }
     private func selectedOutline(_ id:String)->some View {
         RoundedRectangle(cornerRadius:resolvedNumber(id,"radius",18)).strokeBorder(editing && selection==id ? Color.accentColor : .clear,lineWidth:2).allowsHitTesting(false)
@@ -225,10 +226,7 @@ struct PilotView: View {
                 .font(.system(size:resolvedNumber(id,"font_size",17)))
                 .padding(resolvedNumber(id,"spacing",12))
                 .foregroundStyle(canvasColor(id,"text_color",dark ? "#EDF4FF":"#182B45"))
-                .background {
-                    if glass {glassBackground(id)}
-                    else {RoundedRectangle(cornerRadius:resolvedNumber(id,"radius",18)).fill(canvasColor(id,"color",dark ? "#253449":"#FFFFFF"))}
-                }
+                .modifier(nativeGlass(id))
                 .overlay {selectedOutline(id)}
         }.buttonStyle(.plain)
             .accessibilityAddTraits(editing && selection==id ? .isSelected:[])
@@ -298,7 +296,7 @@ struct PilotView: View {
                     .background {if key==screen {RoundedRectangle(cornerRadius:resolvedNumber(id,"radius",18)).fill(canvasColor(id,"active_color","#2459AD").opacity(0.13))}}
                 }.buttonStyle(.plain).accessibilityAddTraits(key==screen ? .isSelected:[])
             }
-        }.padding(6).frame(minHeight:resolvedNumber(id,"nav_height",62)).background{glassBackground(id)}
+        }.padding(6).frame(minHeight:resolvedNumber(id,"nav_height",62)).modifier(nativeGlass(id))
             .overlay{selectedOutline(id)}.padding(.horizontal,8).padding(.bottom,7)
     }
     private var canvas:some View {
@@ -533,7 +531,7 @@ struct PilotView: View {
         }
     }
     private func propertyLabel(_ id:String)->String {
-        ["radius":"Arredondamento","spacing":"Espaçamento","color":"Cor","font_size":"Tamanho da fonte","font_weight":"Peso da fonte","border_width":"Espessura do contorno","border_color":"Cor do contorno","shadow_radius":"Sombra","opacity":"Opacidade","icon":"Ícone","gradient":"Gradiente","material":"Material","animation_ms":"Duração da animação","order":"Ordem","text_color":"Cor do texto","icon_size":"Tamanho do ícone","glass_opacity":"Transparência do vidro","glass_blur":"Desfoque da camada de luz","glass_edge":"Brilho da borda","glass_tint":"Tonalidade do vidro","motion_curve":"Curva de movimento","active_color":"Cor da aba ativa","inactive_color":"Cor da aba inativa","nav_height":"Altura da barra"][id] ?? id
+        ["radius":"Arredondamento","spacing":"Espaçamento","color":"Cor","font_size":"Tamanho da fonte","font_weight":"Peso da fonte","border_width":"Espessura do contorno","border_color":"Cor do contorno","shadow_radius":"Sombra","opacity":"Opacidade","icon":"Ícone","gradient":"Gradiente","material":"Liquid Glass","glass_interactive":"Interatividade do vidro","glass_tint_mode":"Modo da tonalidade","animation_ms":"Duração da animação","order":"Ordem","text_color":"Cor do texto","icon_size":"Tamanho do ícone","glass_opacity":"Transparência do vidro","glass_blur":"Desfoque da camada de luz","glass_edge":"Brilho da borda","glass_tint":"Tonalidade do vidro","motion_curve":"Curva de movimento","active_color":"Cor da aba ativa","inactive_color":"Cor da aba inativa","nav_height":"Altura da barra"][id] ?? id
     }
     private func scopeLabel(_ s:Scope)->String {
         switch s {case .token:return "Token compartilhado";case .component:return "Componente";case .variant:return "Variante";case .screen:return "Tela";case .element:return "Apenas este elemento"}
@@ -574,7 +572,7 @@ struct PilotView: View {
                 }
                 Button("Novo token"){chooseToken("")}
             }
-            let ids=engine.tokenCatalog(query:catalogQuery,type:catalogType == "all" ? nil:catalogType)
+            let ids=engine.tokenCatalog(query:catalogQuery,type:catalogType == "all" ? nil:catalogType).filter{!legacyGlassTokens.contains($0)}
             if ids.isEmpty {Text("Nenhum token encontrado.").foregroundStyle(.secondary)}
             ForEach(Array(Set(ids.map{String($0.split(separator:".").first ?? "")})).sorted(),id:\.self){group in
                 Section(group.capitalized) {
@@ -625,7 +623,13 @@ struct PilotView: View {
                 }
                 Section("Valor"){
                     Picker("Modo",selection:$tokenMode){Text("Base").tag("default");Text("Claro").tag("light");Text("Escuro").tag("dark")}.pickerStyle(.segmented).onChange(of:tokenMode){_ in loadTokenMode()}
-                    if t.type == "color" {
+                    if catalogSelection == "glass.style" {
+                        Picker("Liquid Glass",selection:$tokenValue){Text("Desativado").tag("solid");Text("Regular").tag("frosted");Text("Transparente").tag("clear")}
+                    } else if catalogSelection == "glass.interactive" {
+                        Toggle("Responder ao toque",isOn:SwiftUI.Binding(get:{tokenValue == "on"},set:{tokenValue=$0 ? "on":"off"}))
+                    } else if catalogSelection == "glass.tint.mode" {
+                        Picker("Tonalidade",selection:$tokenValue){Text("Automática").tag("automatic");Text("Personalizada").tag("custom")}
+                    } else if t.type == "color" {
                         colorEditor(value:$tokenValue)
                     } else {
                         TextField(["color","string"].contains(t.type) ? "Valor textual":"Valor numérico",text:$tokenValue)
@@ -670,12 +674,16 @@ struct PilotView: View {
                 if hex != "none" && !OfficialIcons.search(iconQuery).prefix(60).contains(where:{$0.id == hex}) {Text(hex).tag(hex)}
                 ForEach(Array(OfficialIcons.search(iconQuery).prefix(60)),id:\.id){i in HStack{Image(i.id).resizable().scaledToFit().frame(width:18,height:18);Text(i.name)}.tag(i.id)}
             }
+        } else if property == "glass_interactive" {
+            Toggle("Responder ao toque",isOn:SwiftUI.Binding(get:{hex == "on"},set:{hex=$0 ? "on":"off"}))
+        } else if property == "glass_tint_mode" {
+            Picker("Tonalidade",selection:$hex){Text("Automática").tag("automatic");Text("Personalizada").tag("custom")}
         } else if property == "motion_curve" {
             Picker("Curva",selection:$hex){Text("Suave").tag("easeInOut");Text("Desaceleração").tag("easeOut");Text("Linear").tag("linear");Text("Mola").tag("spring")}
         } else if property == "gradient" || property == "material" || property == "font_weight" {
             Picker("Estilo",selection:$hex){
                 if property == "gradient" {Text("Nenhum").tag("none");Text("Suave").tag("soft")}
-                else if property == "material" {Text("Sólido").tag("solid");Text("Translúcido").tag("frosted")}
+                else if property == "material" {Text("Desativado").tag("solid");Text("Regular").tag("frosted");Text("Transparente").tag("clear")}
                 else {Text("Regular").tag("regular");Text("Médio").tag("medium");Text("Seminegrito").tag("semibold");Text("Negrito").tag("bold")}
             }
         } else if propertyType == "color" {
@@ -719,8 +727,11 @@ struct PilotView: View {
                     }
                 } header:{Text("Escopo")} footer:{Text(scopeDescription)}
                 Section("Ajuste"){
-                    Picker("Vínculo",selection:$link){Text("Valor direto").tag("");ForEach(engine.current.tokens.keys.sorted().filter{engine.current.tokens[$0]?.type == propertyType},id:\.self){Text($0).tag($0)}}
+                    Picker("Vínculo",selection:$link){Text("Valor direto").tag("");ForEach(engine.current.tokens.keys.sorted().filter{engine.current.tokens[$0]?.type == propertyType && !legacyGlassTokens.contains($0)},id:\.self){Text($0).tag($0)}}
                     if link.isEmpty {propertyControl}
+                    if property == "material" {
+                        Text("iOS 26+: Liquid Glass real do sistema. Em versões anteriores: material nativo alternativo. O sistema controla a óptica.").font(.caption).foregroundStyle(.secondary)
+                    }
                     Button(action:prepare){ editorLabel("Revisar impacto", symbol: "chart.xyaxis.line") }.disabled(compare || (scope == .token && selected?.chain.isEmpty != false))
                 }
                 Section("Organização"){
@@ -744,6 +755,28 @@ struct PilotView: View {
                     editorLabel("Histórico", symbol: "clock.arrow.trianglehead.counterclockwise.rotate.90")
                 }
             }
+        }
+    }
+}
+
+
+// D-010: native renderer; no optical imitation. The same modifier is used by the canvas and review.
+private struct NativeGlassSurface: ViewModifier {
+    let style:String
+    let tint:Color?
+    let interactive:Bool
+    let radius:CGFloat
+    let solid:Color
+    let reduceTransparency:Bool
+    @ViewBuilder func body(content:Content)->some View {
+        let shape=RoundedRectangle(cornerRadius:radius)
+        if style == "solid" || reduceTransparency {
+            content.background(solid,in:shape)
+        } else if #available(iOS 26.0, *) {
+            let glass:Glass=(style == "clear" ? Glass.clear : Glass.regular).tint(tint).interactive(interactive)
+            content.glassEffect(glass,in:shape)
+        } else {
+            content.background(.regularMaterial,in:shape)
         }
     }
 }
