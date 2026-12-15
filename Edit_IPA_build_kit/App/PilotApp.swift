@@ -47,6 +47,8 @@ struct PilotView: View {
     @State private var staged: Engine? = nil
     @State private var liveDraft: Engine? = nil
     @State private var draftError=""
+    @State private var diagnosticEvents:[[String:String]]=[]
+    @State private var iconPickerOpen=false
     @State private var allowedLinks:[String]=[]
     @State private var previewLarge=false
     @State private var focusRequest=0
@@ -101,22 +103,13 @@ struct PilotView: View {
         return order.filter{propertyIDs.contains($0) && groupFor($0)==inspectorGroup}
     }
     private var propertyIDs:[String] {
-        let keys=engine.current.registry.components[engine.current.registry.elements[selection]?.component ?? ""]?.properties.keys.sorted() ?? []
-        let style=resolvedText(selection,"material","solid")
-        return keys.filter { key in
-            if legacyGlassProperties.contains(key) {return false}
-            if key == "glass_tint" {return style != "solid" && resolvedText(selection,"glass_tint_mode","automatic")=="custom"}
-            if ["glass_tint_mode","glass_interactive"].contains(key) {return style != "solid"}
-            if style != "solid" && ["color","gradient","border_width","border_color","shadow_radius","opacity"].contains(key) {return false}
-            let comp=engine.current.registry.elements[selection]?.component
-            if comp == "navigation" && ["text_color","spacing"].contains(key) {return false}
-            if key == "order" {return false}
-            return true
-        }
+        active.renderedProperties(selection,mode:mode,original:compare).filter{$0 != "order"}
     }
     private var elements:[String] {active.orderedElements(screen:screen,mode:mode,original:compare)}
-    private func title(_ id:String)->String {
-        ["home.confirm":"Nova tarefa","home.save":"Concluir","settings.save":"Concluir"][id] ?? engine.current.registry.elements[id]?.label ?? id
+    private func title(_ id:String)->String {Engine.displayLabel(id,registry:engine.current.registry)}
+    private func recordDiagnostic(_ event:String) {
+        diagnosticEvents.append(["event":event,"element":selection,"property":property,"mode":mode,"at":ISO8601DateFormatter().string(from:Date())])
+        if diagnosticEvents.count>100 {diagnosticEvents.removeFirst(diagnosticEvents.count-100)}
     }
     private func refreshLinks() {
         allowedLinks=working.compatibleTokens(element:selection,property:property,scope:scope,mode:mode).filter{!legacyGlassTokens.contains($0)}
@@ -139,30 +132,42 @@ struct PilotView: View {
     }
     private func changeGroup(_ value:String) {
         guard stageLive() else{return}
+        compare=false
         if let first=propertyIDs.first(where:{groupFor($0)==value}) {
             inspectorGroup=value;property=first;reload()
         }
     }
     private func changeProperty(_ value:String) {
         guard stageLive() else{return}
-        property=value;reload()
+        property=value;compare=false;reload()
     }
     private func updateLive() {
         compare=false
         do {
             var next=working
+            if property=="animation_ms" && link.isEmpty && number>0 && number<50 {
+                throw EngineError.invalid("Use 0 ms ou pelo menos 50 ms")
+            }
             let b:TokenBinding = link.isEmpty ? .init(value:["color","string"].contains(propertyType) ? .string(propertyType == "color" ? normalizedHex(hex):hex):.number(number)) : .init(ref:link)
             try next.edit(element:selection,property:property,scope:scope,binding:b,mode:mode)
             liveDraft=next
             draftError=""
         } catch {
             // Keep the last valid visible draft; never dismiss the editor on an error.
-            draftError="Valor inválido. Corrija o ajuste ou descarte esta alteração."
+            draftError="Valor inválido. Corrija ou descarte o ajuste."
+            recordDiagnostic("invalid_edit")
         }
     }
     private var liveNumber:SwiftUI.Binding<Double> { .init(get:{number},set:{number=$0;updateLive()}) }
     private var liveText:SwiftUI.Binding<String> { .init(get:{hex},set:{hex=$0;updateLive()}) }
-    private var liveLink:SwiftUI.Binding<String> { .init(get:{link},set:{link=$0;updateLive()}) }
+    private var liveLink:SwiftUI.Binding<String> { .init(get:{link},set:{new in
+        if new.isEmpty {
+            if let r=try? active.resolution(selection,property,mode:mode).value {
+                if let n=r.number {number=n};if let t=r.text {hex=t}
+            }
+            link=""
+        } else {link=new;updateLive()}
+    }) }
     private var liveScope:SwiftUI.Binding<Scope> { .init(get:{scope},set:{new in
         let hadDraft=liveDraft != nil || !draftError.isEmpty
         let prior=try? active.resolution(selection,property,mode:mode).value
@@ -190,13 +195,20 @@ struct PilotView: View {
         editing=false;inspectorOpen=false;compare=false;previewLarge=false
         screen=hostScreen;dark=hostDark;demoModal=false;expanded=false;reload()
     }
-    private func discardDraft() {staged=nil;reload()}
+    private func discardDraft() {if dirty || !draftError.isEmpty {recordDiagnostic("discarded_draft")};staged=nil;reload()}
     private func changes(_ next:Engine)->[String] {engine.current.registry.elements.keys.sorted().flatMap { id in ["color","radius","spacing"].compactMap { p in let a=try? engine.resolution(id,p,mode:mode);let b=try? next.resolution(id,p,mode:mode);return a != b ? "\(title(id)) · \(engine.current.registry.elements[id]?.screen ?? "") · \(p)" : nil } }}
-    private func exportVisual(){do{document=ExportDocument(data:try PilotZIP.make(engine.exportFiles()));exportType = .zip;exportName="Edit_IPA-alteracoes";exporting=true}catch{message=error.localizedDescription}}
+    private func exportVisual(){
+        do {
+            var files=try engine.exportFiles()
+            let context:[String:Any]=["schemaVersion":"1.0.0","savedOnly":true,"screen":screen,"selection":selection,"theme":mode,"reduceMotion":reduceMotion,"reduceTransparency":reduceTransparency,"previewAnimated":animatePreview,"osVersion":ProcessInfo.processInfo.operatingSystemVersionString,"events":diagnosticEvents,"note":"Events are in-memory session counters/context only; no discarded values or personal content."]
+            files["diagnostics.json"]=try JSONSerialization.data(withJSONObject:context,options:[.prettyPrinted,.sortedKeys])
+            document=ExportDocument(data:try PilotZIP.make(files));exportType = .zip;exportName="Edit_IPA-alteracoes";exporting=true
+        } catch {message=error.localizedDescription}
+    }
     private func exportFeedback(){let value=["schemaVersion":"1.0.0","id":UUID().uuidString,"appId":Engine.appId,"appVersion":Engine.appVersion,"platform":"ios","screen":screen,"element":selection,"property":property,"category":category,"description":feedback,"at":ISO8601DateFormatter().string(from:Date())];do{let data=try JSONEncoder().encode(value);document=ExportDocument(data:data);exportType = .json;exportName="Edit_IPA-avaliacao";showFeedback=false;exporting=true}catch{message=error.localizedDescription}}
     private func rgb(_ hex:String)->(Double,Double,Double){let n=UInt32(hex.dropFirst(),radix:16) ?? 0x3478F6;return(Double((n>>16)&255)/255,Double((n>>8)&255)/255,Double(n&255)/255)}
     private func foreground(_ rgb:(Double,Double,Double))->Color{func f(_ n:Double)->Double{n<=0.04045 ? n/12.92:pow((n+0.055)/1.055,2.4)};let l=0.2126*f(rgb.0)+0.7152*f(rgb.1)+0.0722*f(rgb.2);return l>0.179 ? .black:.white}
-    private func sample(_ id:String)->some View {let source=active;let h=(try? source.resolution(id,"color",mode:mode,original:compare).value.text) ?? "#3478F6";let r=(try? source.resolution(id,"radius",mode:mode,original:compare).value.number) ?? 14;let s=(try? source.resolution(id,"spacing",mode:mode,original:compare).value.number) ?? 10;let c=rgb(h);let fs=resolvedNumber(id,"font_size",17);let bw=resolvedNumber(id,"border_width",0);let sr=resolvedNumber(id,"shadow_radius",0);let opacity=resolvedNumber(id,"opacity",1);let bc=rgb(resolvedText(id,"border_color","#FFFFFF"));let weight:Font.Weight = ["regular":.regular,"medium":.medium,"semibold":.semibold,"bold":.bold][resolvedText(id,"font_weight","semibold")] ?? .semibold;let icon=resolvedText(id,"icon","none");let gradient=resolvedText(id,"gradient","none");let material=resolvedText(id,"material","solid");let duration=resolvedNumber(id,"animation_ms",0);let base=Color(red:c.0,green:c.1,blue:c.2);return Button{if editing {selectCanvas(id)}else{withAnimation(motion(id)){if id == "settings.save" {screen="home"} else if id == "home.save" {completedTasks.formUnion(engine.current.registry.elements.keys.filter{engine.current.registry.elements[$0]?.component=="taskrow"})} else {demoModal = id != "home.cancel"}};status="Ação de demonstração: \(title(id))"}} label:{HStack{if icon != "none"{Image(icon).resizable().scaledToFit().frame(width:16,height:16)};Text(title(id))}.font(.system(size:CGFloat(fs * scaledFont / 17),weight:weight)).frame(maxWidth:.infinity,minHeight:44).padding(CGFloat(s)).foregroundStyle(material == "solid" || reduceTransparency ? foreground(c) : Color.primary).modifier(nativeGlass(id,solidColor:base)).overlay { if material == "solid" && gradient == "soft" { RoundedRectangle(cornerRadius:CGFloat(r)).fill(LinearGradient(colors:[.white.opacity(0.06),.clear,.black.opacity(0.06)],startPoint:.top,endPoint:.bottom)).allowsHitTesting(false) } }.overlay{RoundedRectangle(cornerRadius:CGFloat(r)).strokeBorder(Color(red:bc.0,green:bc.1,blue:bc.2),lineWidth:CGFloat(material == "solid" ? bw:0))}.opacity(material == "solid" ? opacity:1).shadow(radius:CGFloat(material == "solid" ? sr:0)).animation(reduceMotion ? nil : .easeInOut(duration:duration/1000),value:source.current).overlay{if editing && selection==id{RoundedRectangle(cornerRadius:CGFloat(r)).strokeBorder(Color.primary,lineWidth:2)}}}.buttonStyle(.plain).accessibilityIdentifier("canvas."+id).accessibilityValue(editing && selection==id ? previewValue(id):"").accessibilityAddTraits(editing && selection==id ? .isSelected:[])}
+    private func sample(_ id:String)->some View {let source=active;let h=(try? source.resolution(id,"color",mode:mode,original:compare).value.text) ?? "#3478F6";let r=(try? source.resolution(id,"radius",mode:mode,original:compare).value.number) ?? 14;let s=(try? source.resolution(id,"spacing",mode:mode,original:compare).value.number) ?? 10;let c=rgb(h);let fs=resolvedNumber(id,"font_size",17);let bw=resolvedNumber(id,"border_width",0);let sr=resolvedNumber(id,"shadow_radius",0);let opacity=resolvedNumber(id,"opacity",1);let bc=rgb(resolvedText(id,"border_color","#FFFFFF"));let weight:Font.Weight = ["regular":.regular,"medium":.medium,"semibold":.semibold,"bold":.bold][resolvedText(id,"font_weight","semibold")] ?? .semibold;let icon=active.effectiveIcon(id,mode:mode,original:compare);let gradient=resolvedText(id,"gradient","none");let material=resolvedText(id,"material","solid");let duration=active.effectiveDuration(id,mode:mode,original:compare);let base=Color(red:c.0,green:c.1,blue:c.2);return Button{if editing {selectCanvas(id)}else{withAnimation(motion(id)){if id == "settings.save" {screen="home"} else if id == "home.save" {completedTasks.formUnion(engine.current.registry.elements.keys.filter{engine.current.registry.elements[$0]?.component=="taskrow"})} else {demoModal = id != "home.cancel"}};status="Ação de demonstração: \(title(id))"}} label:{HStack{if let icon=icon {Image(icon).renderingMode(.template).resizable().scaledToFit().frame(width:16,height:16)};Text(title(id))}.font(.system(size:CGFloat(fs * scaledFont / 17),weight:weight)).frame(maxWidth:.infinity,minHeight:44).padding(CGFloat(s)).foregroundStyle(material == "solid" || reduceTransparency ? foreground(c) : Color.primary).modifier(nativeGlass(id,solidColor:base)).overlay { if material == "solid" && gradient == "soft" { RoundedRectangle(cornerRadius:CGFloat(r)).fill(LinearGradient(colors:[.white.opacity(0.06),.clear,.black.opacity(0.06)],startPoint:.top,endPoint:.bottom)).allowsHitTesting(false) } }.overlay{RoundedRectangle(cornerRadius:CGFloat(r)).strokeBorder(Color(red:bc.0,green:bc.1,blue:bc.2),lineWidth:CGFloat(material == "solid" ? bw:0))}.opacity(material == "solid" ? opacity:1).shadow(radius:CGFloat(material == "solid" ? sr:0)).animation(duration>0 ? motion(id):nil,value:source.current).overlay{if editing && selection==id{RoundedRectangle(cornerRadius:CGFloat(r)).strokeBorder(Color.primary,lineWidth:2)}}}.buttonStyle(.plain).accessibilityIdentifier("canvas."+id).accessibilityValue(editing && selection==id ? previewValue(id):"").accessibilityAddTraits(editing && selection==id ? .isSelected:[])}
     private func resolvedNumber(_ id:String,_ p:String,_ fallback:Double)->Double {(try? active.resolution(id,p,mode:mode,original:compare).value.number) ?? fallback}
     private func resolvedText(_ id:String,_ p:String,_ fallback:String)->String {(try? active.resolution(id,p,mode:mode,original:compare).value.text) ?? fallback}
     var body:some View {
@@ -290,7 +302,7 @@ struct PilotView: View {
         VStack(alignment:.leading,spacing:7) {
             HStack {
                 VStack(alignment:.leading,spacing:2) {
-                    Text("INSPECTOR").font(.caption2.weight(.semibold)).tracking(1).foregroundStyle(.secondary)
+                    Text("INSPETOR").font(.caption2.weight(.semibold)).tracking(1).foregroundStyle(.secondary)
                     Text(title(selection)).font(.subheadline.weight(.semibold)).lineLimit(1)
                 }
                 Spacer()
@@ -331,16 +343,18 @@ struct PilotView: View {
     private func iconAsset(_ name:String)->String {
         OfficialIcons.entries.first(where:{$0.name == name})?.id ?? assetIcon("slider.horizontal.3")
     }
-    private func canvasIcon(_ id:String,_ name:String,override:Bool=true)->some View {
-        let chosen=resolvedText(id,"icon","none")
-        let size=resolvedNumber(id,"icon_size",18)
-        return Image(override && chosen != "none" ? chosen : iconAsset(name))
-            .renderingMode(.template).resizable().scaledToFit()
-            .frame(width:size,height:size).accessibilityHidden(true)
+    @ViewBuilder private func canvasIcon(_ id:String,_ name:String,override:Bool=true,fixedSize:CGFloat?=nil)->some View {
+        let chosen=override ? active.effectiveIcon(id,mode:mode,original:compare,completed:completedTasks.contains(id)) : Engine.iconAsset(named:name)
+        let size=fixedSize ?? CGFloat(resolvedNumber(id,"icon_size",18))
+        if let chosen=chosen {
+            Image(chosen).renderingMode(.template).resizable().scaledToFit()
+                .frame(width:size,height:size).accessibilityHidden(true)
+                .accessibilityIdentifier("icon."+id)
+        }
     }
     private func motion(_ id:String)->Animation? {
-        guard animatePreview && !reduceMotion else {return nil}
-        let d=resolvedNumber(id,"animation_ms",280)/1000
+        guard (!editing || animatePreview) && !reduceMotion else {return nil}
+        let d=active.effectiveDuration(id,mode:mode,original:compare)/1000
         guard d>0 else{return nil}
         switch resolvedText(id,"motion_curve","easeInOut") {
         case "linear":return .linear(duration:d)
@@ -408,13 +422,13 @@ struct PilotView: View {
     private func taskRow(_ id:String)->some View {
         block(id,action:{if completedTasks.contains(id){completedTasks.remove(id)}else{completedTasks.insert(id)}}) {
             HStack(spacing:10) {
-                canvasIcon(id,completedTasks.contains(id) ? "checkmark.circle.fill":"circle")
+                canvasIcon(id,completedTasks.contains(id) ? "checkmark.circle.fill":"circle.fill")
                 VStack(alignment:.leading,spacing:3) {
                     Text(title(id)).fontWeight(.medium).strikethrough(completedTasks.contains(id))
                     Text(completedTasks.contains(id) ? "Concluída":"Hoje · Pendente").font(.caption2).foregroundStyle(.secondary)
                 }
                 Spacer()
-                canvasIcon(id,"ellipsis",override:false)
+                canvasIcon(id,"ellipsis",override:false,fixedSize:16)
             }
         }
     }
@@ -465,6 +479,7 @@ struct PilotView: View {
                                 block("items.search") {HStack {canvasIcon("items.search","magnifyingglass");Text("Buscar tarefas");Spacer()}}
                             } else {
                                 HStack {canvasIcon("items.search","magnifyingglass");TextField("Buscar tarefas",text:$demoSearch)}
+                                    .font(.system(size:resolvedNumber("items.search","font_size",17)))
                                     .padding(resolvedNumber("items.search","spacing",12))
                                     .foregroundStyle(canvasColor("items.search","text_color","#182B45"))
                                     .modifier(nativeGlass("items.search"))
@@ -707,12 +722,12 @@ struct PilotView: View {
         ["radius":"Arredondamento","spacing":"Espaçamento","color":"Cor","font_size":"Tamanho da fonte","font_weight":"Peso da fonte","border_width":"Espessura do contorno","border_color":"Cor do contorno","shadow_radius":"Sombra","opacity":"Opacidade","icon":"Ícone","gradient":"Gradiente","material":"Liquid Glass","glass_interactive":"Interatividade do vidro","glass_tint_mode":"Modo da tonalidade","animation_ms":"Duração da animação","order":"Ordem","text_color":"Cor do texto","icon_size":"Tamanho do ícone","glass_opacity":"Transparência do vidro","glass_blur":"Desfoque da camada de luz","glass_edge":"Brilho da borda","glass_tint":"Tonalidade do vidro","motion_curve":"Curva de movimento","active_color":"Cor da aba ativa","inactive_color":"Cor da aba inativa","nav_height":"Altura da barra"][id] ?? id
     }
     private func scopeLabel(_ s:Scope)->String {
-        switch s {case .token:return "Token compartilhado";case .component:return "Componente";case .variant:return "Variante";case .screen:return "Tela";case .element:return "Apenas este elemento"}
+        switch s {case .token:return "Valor compartilhado";case .component:return "Componente";case .variant:return "Variante";case .screen:return "Nesta tela";case .element:return "Só este elemento"}
     }
     private var numericRange:ClosedRange<Double> {
         switch property {case "glass_opacity","glass_edge":return 0...1;case "icon_size":return 12...32;case "nav_height":return 52...88;case "font_size":return 12...32;case "border_width":return 0...4;case "shadow_radius":return 0...16;case "opacity":return 0.85...1;case "animation_ms":return 0...500;case "order":return 0...100;default:return 0...32}
     }
-    private var numericStep:Double { ["opacity","glass_opacity","glass_edge"].contains(property) ? 0.01 : property == "border_width" ? 0.5 : 1 }
+    private var numericStep:Double { ["opacity","glass_opacity","glass_edge"].contains(property) ? 0.01 : property == "border_width" ? 0.5 : property == "animation_ms" ? 50 : 1 }
     private var scopeDescription:String {
         switch scope {case .token:return "Atualiza os elementos ligados ao mesmo token.";case .component:return "Altera a propriedade padrão do componente.";case .variant:return "Altera apenas a variante do componente.";case .screen:return "Aplica a alteração nesta tela.";case .element:return "Cria uma exceção exclusiva deste elemento."}
     }
@@ -841,11 +856,29 @@ struct PilotView: View {
     }
     @ViewBuilder private var propertyControl:some View {
         if property == "icon" {
-            TextField("Buscar ícone",text:$iconQuery)
-            Picker("Ícone",selection:liveText){
-                Text("Sem ícone").tag("none")
-                if hex != "none" && !OfficialIcons.search(iconQuery).prefix(60).contains(where:{$0.id == hex}) {Text(hex).tag(hex)}
-                ForEach(Array(OfficialIcons.search(iconQuery).prefix(60)),id:\.id){i in HStack{Image(i.id).resizable().scaledToFit().frame(width:18,height:18);Text(i.name)}.tag(i.id)}
+            Button {iconPickerOpen=true} label:{
+                HStack(spacing:8) {
+                    if let id=active.effectiveIcon(selection,mode:mode,original:compare) {
+                        Image(id).renderingMode(.template).resizable().scaledToFit().frame(width:18,height:18)
+                    }
+                    Text(iconChoiceLabel(hex)).font(.subheadline).lineLimit(1)
+                    Spacer()
+                    Text("Alterar").font(.caption).foregroundStyle(.secondary)
+                }.frame(minHeight:36)
+            }.buttonStyle(.plain).accessibilityIdentifier("editor.icon.choose")
+            .sheet(isPresented:$iconPickerOpen){
+                NavigationStack {
+                    List {
+                        Button("Usar padrão"){hex="none";updateLive();iconPickerOpen=false}.accessibilityIdentifier("icon.default")
+                        Button("Sem ícone"){hex="hidden";updateLive();iconPickerOpen=false}.accessibilityIdentifier("icon.hidden")
+                        ForEach(OfficialIcons.search(iconQuery),id:\.id){i in
+                            Button {hex=i.id;updateLive();iconPickerOpen=false} label:{
+                                HStack(spacing:10){Image(i.id).renderingMode(.template).resizable().scaledToFit().frame(width:20,height:20);Text(i.name).lineLimit(1);Spacer();if hex==i.id {Text("Selecionado").font(.caption)}}
+                            }.buttonStyle(.plain)
+                        }
+                    }.searchable(text:$iconQuery,prompt:"Buscar ícone").navigationTitle("Ícone")
+                     .toolbar{ToolbarItem(placement:.cancellationAction){Button("Fechar"){iconPickerOpen=false}}}
+                }
             }
         } else if property == "glass_interactive" {
             Toggle("Responder ao toque",isOn:SwiftUI.Binding(get:{hex == "on"},set:{hex=$0 ? "on":"off";updateLive()}))
@@ -872,15 +905,38 @@ struct PilotView: View {
             }
         }
     }
+    private func iconChoiceLabel(_ raw:String)->String {
+        if raw=="hidden" {return "Sem ícone"}
+        if raw=="none" {
+            if let e=engine.current.registry.elements[selection],let name=Engine.defaultIconName(component:e.component,screen:e.screen,completed:completedTasks.contains(selection)) {return "Padrão · "+name}
+            return "Padrão · sem ícone"
+        }
+        return OfficialIcons.entries.first{$0.id==raw}?.name ?? "Ícone indisponível"
+    }
+    private func controlLabel(_ key:String)->String {
+        if engine.current.registry.elements[selection]?.component=="navigation" {
+            if key=="icon" {return "Ícone da aba ativa"}
+            if key=="icon_size" {return "Tamanho dos ícones"}
+            if key=="nav_height" {return "Altura mínima"}
+        }
+        return propertyLabel(key)
+    }
+    private func sharedValueName()->String {
+        let r=try? active.resolution(selection,property,mode:mode,original:compare)
+        if let token=r?.chain.first {
+            return active.current.tokens[token]?.label ?? token
+        }
+        return "Valor próprio"
+    }
     private func valueDescription(_ key:String)->String {
         guard let v=try? active.resolution(selection,key,mode:mode,original:compare).value else{return "—"}
         if let n=v.number {
-            if key=="animation_ms" {return String(format:"%.0f ms",n)}
+            if key=="animation_ms" {return n<50 ? "Desativada":String(format:"%.0f ms",n)}
             if key=="opacity" {return String(format:"%.0f%%",n*100)}
             return String(format:n.rounded()==n ? "%.0f":"%.2f",n)
         }
         let value=v.text ?? "—"
-        if key=="icon" {return OfficialIcons.entries.first(where:{$0.id==value})?.name ?? "Padrão"}
+        if key=="icon" {return iconChoiceLabel(value)}
         return ["solid":"Sólido","frosted":"Regular","clear":"Transparente","automatic":"Automática","custom":"Personalizada","on":"Ativo","off":"Inativo","none":"Nenhum","easeInOut":"Suave","easeOut":"Desaceleração","linear":"Linear","spring":"Mola","regular":"Regular","medium":"Médio","semibold":"Seminegrito","bold":"Negrito","soft":"Suave"][value] ?? value
     }
     private var inspector:some View {
@@ -889,11 +945,14 @@ struct PilotView: View {
                 ForEach(inspectorGroups.filter{g in propertyIDs.contains(where:{groupFor($0)==g})},id:\.self){Text($0).tag($0)}
             }.pickerStyle(.segmented).accessibilityIdentifier("editor.group")
             HStack {
-                Text("Escopo").font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                Picker("Escopo",selection:liveScope){
-                    ForEach(availableScopes,id:\.self){Text(scopeLabel($0)).tag($0)}
-                }.pickerStyle(.menu).font(.caption).tint(.primary).accessibilityIdentifier("editor.scope")
+                Text("Aplicar a").font(.caption).foregroundStyle(.secondary)
+                Spacer(minLength:8)
+                Menu {
+                    ForEach(availableScopes,id:\.self){option in Button(scopeLabel(option)){liveScope.wrappedValue=option}}
+                } label:{
+                    HStack(spacing:5){Text(scopeLabel(scope)).lineLimit(1);Text("⌄").foregroundStyle(.secondary)}
+                        .font(.caption).fixedSize(horizontal:true,vertical:false)
+                }.buttonStyle(.plain).accessibilityIdentifier("editor.scope")
             }
             ScrollViewReader { proxy in
                 ScrollView {
@@ -903,7 +962,7 @@ struct PilotView: View {
                                 if property != key {changeProperty(key)}
                             } label:{
                                 HStack(spacing:8) {
-                                    Text(propertyLabel(key)).font(.subheadline)
+                                    Text(controlLabel(key)).font(.subheadline).lineLimit(1)
                                     Spacer(minLength:6)
                                     if engine.current.registry.components[engine.current.registry.elements[selection]?.component ?? ""]?.properties[key]?.type=="color" {
                                         swatch(valueDescription(key),size:16)
@@ -915,34 +974,41 @@ struct PilotView: View {
                             .accessibilityAddTraits(property==key ? .isSelected:[])
                             if property==key {
                                 VStack(alignment:.leading,spacing:8) {
-                                    if !allowedLinks.isEmpty {
-                                        HStack {
-                                            Text("Vínculo").font(.caption).foregroundStyle(.secondary)
-                                            Spacer()
-                                            Picker("Vínculo",selection:liveLink){
-                                                Text("Valor direto").tag("")
-                                                ForEach(allowedLinks,id:\.self){id in Text(working.current.tokens[id]?.label ?? id).tag(id)}
-                                            }.pickerStyle(.menu).font(.caption).tint(.primary).accessibilityIdentifier("editor.token")
-                                        }
+                                    HStack(spacing:8) {
+                                        Text("Valor").font(.caption).foregroundStyle(.secondary)
+                                        Spacer(minLength:5)
+                                        Menu {
+                                            Button("Editar valor"){liveLink.wrappedValue=""}
+                                            ForEach(allowedLinks,id:\.self){id in Button(working.current.tokens[id]?.label ?? id){liveLink.wrappedValue=id}}
+                                        } label:{
+                                            HStack(spacing:4){Text(sharedValueName()).lineLimit(1);Text("⌄").foregroundStyle(.secondary)}
+                                                .font(.caption).frame(maxWidth:220,alignment:.trailing)
+                                        }.buttonStyle(.plain).accessibilityIdentifier("editor.token")
                                     }
                                     if link.isEmpty {propertyControl}
-                                    if let r=selected,let token=r.chain.last {
-                                        Text((working.current.tokens[token]?.label ?? token)+" · "+String(working.uses(token,mode:mode).count)+" usos")
-                                            .font(.caption2).foregroundStyle(.secondary)
+                                    if let r=try? active.resolution(selection,property,mode:mode,original:compare),let token=r.chain.first {
+                                        let count=active.renderedElementCount(token,mode:mode)
+                                        Text("\(count) \(count==1 ? "elemento vinculado":"elementos vinculados") neste tema")
+                                            .font(.caption2).foregroundStyle(.secondary).accessibilityIdentifier("editor.linkCount")
+                                    }
+                                    if selected?.origin.hasPrefix("element:")==true {
+                                        Button("Restaurar padrão"){if stageLive(){mutate{try $0.restoreLocal(selection,property)}}}
+                                            .font(.caption)
                                     }
                                 }.font(.subheadline).padding(.horizontal,10).padding(.bottom,9)
                             }
                             Divider()
                         }
-                        DisclosureGroup("Organização e detalhes") {
-                            Text(scopeDescription).font(.caption)
-                            Toggle("Movimentos",isOn:$animatePreview).font(.caption)
-                            if engine.current.registry.elements[selection]?.component == "taskrow" {
+                        if inspectorGroup=="Movimento" {
+                            Toggle("Prévia animada",isOn:$animatePreview).font(.subheadline).padding(10)
+                        }
+                        if inspectorGroup=="Layout" && engine.current.registry.elements[selection]?.component=="taskrow" {
+                            HStack {
                                 Button("Mover acima"){if stageLive(){mutate{try $0.moveElement(selection,offset:-1,mode:mode)}}}
+                                Spacer()
                                 Button("Mover abaixo"){if stageLive(){mutate{try $0.moveElement(selection,offset:1,mode:mode)}}}
-                            }
-                            Button("Remover exceção"){if stageLive(){mutate{try $0.restoreLocal(selection,property)}}}.disabled(selected?.origin.hasPrefix("element:") != true)
-                        }.font(.caption).padding(10)
+                            }.font(.caption).padding(10)
+                        }
                     }.background(Color(uiColor:.systemBackground),in:RoundedRectangle(cornerRadius:12))
                 }
                 .onChange(of:property){key in proxy.scrollTo(key,anchor:.top)}

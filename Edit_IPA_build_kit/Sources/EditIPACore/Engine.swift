@@ -53,7 +53,7 @@ public struct Engine: Codable {
     public private(set) var past: [Frame] = [], future: [Frame] = []
     public static let baselineId = "edit-ipa-pilot-baseline-005"
     public static let appId = "edit-ipa.pilot"
-    public static let appVersion = "0.7.0"
+    public static let appVersion = "0.8.0"
     public init() { let s = Self.fixture(); baseline = s; current = s }
     private static func legacyFixture() -> Snapshot {
         var tokens: [String:Token] = [
@@ -204,7 +204,7 @@ public struct Engine: Codable {
         case "border_width": return v.number.map{(0...4).contains($0)} ?? false
         case "shadow_radius": return v.number.map{(0...16).contains($0)} ?? false
         case "opacity": return v.number.map{(0.85...1).contains($0)} ?? false
-        case "icon": return v.text == "none" || OfficialIcons.ids.contains(v.text ?? "")
+        case "icon": return ["none","hidden"].contains(v.text ?? "") || OfficialIcons.ids.contains(v.text ?? "")
         case "gradient": return ["none","soft"].contains(v.text ?? "")
         case "material": return ["solid","frosted","clear"].contains(v.text ?? "")
         case "glass_interactive": return ["on","off"].contains(v.text ?? "")
@@ -229,6 +229,113 @@ public struct Engine: Codable {
     }
     public func resolution(_ id: String, _ p: String, mode: String = "light", original: Bool = false) throws -> Resolution { try Self.resolution(original ? baseline : current,element:id,property:p,mode:mode) }
     public func uses(_ token: String, mode: String = "light") -> [String] { current.registry.elements.keys.sorted().flatMap { id in (current.registry.components[current.registry.elements[id]!.component]?.properties.keys.sorted() ?? []).compactMap { p in (try? resolution(id,p,mode:mode).chain.contains(token)) == true ? "\(id) · \(p)" : nil } } }
+    // Renderer contract for baseline 005. Legacy "none" meant automatic in non-button components.
+    // "hidden" is explicit absence; old sessions retain their appearance and transaction hashes.
+    public static func defaultIconName(component:String,screen:String,completed:Bool=false)->String? {
+        switch component {
+        case "header":return "plus.circle"
+        case "panel":return "chart.bar"
+        case "taskrow":return completed ? "checkmark.circle.fill":"circle.fill"
+        case "field":return "magnifyingglass"
+        case "toggle":return "bell"
+        case "navigation":return ["home":"house","items":"list.bullet","insights":"chart.bar","settings":"slider.horizontal.3"][screen]
+        default:return nil
+        }
+    }
+    public static func iconAsset(named name:String)->String? {
+        OfficialIcons.entries.first{$0.name==name}?.id
+    }
+    public func effectiveIcon(_ id:String,mode:String="light",original:Bool=false,completed:Bool=false)->String? {
+        let snapshot=original ? baseline:current
+        guard let e=snapshot.registry.elements[id],let raw=try? resolution(id,"icon",mode:mode,original:original).value.text else{return nil}
+        if raw=="hidden" {return nil}
+        if raw != "none" {return OfficialIcons.ids.contains(raw) ? raw:nil}
+        guard let name=Self.defaultIconName(component:e.component,screen:e.screen,completed:completed) else{return nil}
+        return Self.iconAsset(named:name)
+    }
+    public func effectiveDuration(_ id:String,mode:String="light",original:Bool=false)->Double {
+        let raw=(try? resolution(id,"animation_ms",mode:mode,original:original).value.number) ?? 0
+        return raw>=50 ? raw:0
+    }
+    public func renderedProperties(_ id:String,mode:String="light",original:Bool=false)->[String] {
+        let s=original ? baseline:current
+        guard let e=s.registry.elements[id],id != "home.cancel" else{return []}
+        let value:(String)->String? = {try? self.resolution(id,$0,mode:mode,original:original).value.text}
+        let glass=(value("material") ?? "solid") != "solid"
+        return (s.registry.components[e.component]?.properties.keys.sorted() ?? []).filter { key in
+            if ["glass_opacity","glass_blur","glass_edge"].contains(key) {return false}
+            if key=="glass_tint" {return glass && value("glass_tint_mode")=="custom"}
+            if ["glass_tint_mode","glass_interactive"].contains(key) {return glass}
+            if glass && ["color","gradient","border_width","border_color","shadow_radius","opacity"].contains(key) {return false}
+            if e.component=="navigation" && ["text_color","spacing"].contains(key) {return false}
+            if key=="order" {return e.component=="taskrow"}
+            if e.component=="field" && ["animation_ms","motion_curve"].contains(key) {return false}
+            if key=="motion_curve" {return effectiveDuration(id,mode:mode,original:original)>0}
+            if key=="icon_size" {return e.component=="navigation" || effectiveIcon(id,mode:mode,original:original) != nil}
+            return true
+        }
+    }
+    public func renderedUses(_ token:String,mode:String="light")->[String] {
+        current.registry.elements.keys.sorted().flatMap { id in
+            renderedProperties(id,mode:mode).compactMap { p in
+                (try? resolution(id,p,mode:mode).chain.contains(token)) == true ? "\(id) · \(p)":nil
+            }
+        }
+    }
+    public func renderedElementCount(_ token:String,mode:String="light")->Int {
+        current.registry.elements.keys.filter { id in
+            renderedProperties(id,mode:mode).contains { p in
+                (try? resolution(id,p,mode:mode).chain.contains(token)) == true
+            }
+        }.count
+    }
+    public static func displayLabel(_ id:String,registry:Registry)->String {
+        ["home.confirm":"Nova tarefa","home.save":"Concluir","settings.save":"Concluir"][id] ?? registry.elements[id]?.label ?? id
+    }
+    // Stable semantic history is supplemental to the original reversible JSON-patch history.
+    private static func stableOverrides(_ s:Snapshot)->[String:Override] {
+        Dictionary(uniqueKeysWithValues:s.overrides.map { o in
+            ([o.scope,o.target,o.component ?? "-",o.variant ?? "-",o.property].joined(separator:"|"),o)
+        })
+    }
+    public func semanticHistory() throws -> [Transaction] {
+        var previous=baseline
+        return try past.map { frame in
+            let a=Self.stableOverrides(previous), b=Self.stableOverrides(frame.snapshot)
+            var changes=try Self.diff(previous,frame.snapshot).filter{$0.file != "overrides.json"}
+            for key in Set(a.keys).union(b.keys).sorted() where a[key] != b[key] {
+                changes.append(.init(file:"overrides.json",path:"/by-id/"+key,op:a[key]==nil ? "add":b[key]==nil ? "remove":"replace",before:try a[key].map{try Self.json($0)} ?? .null,after:try b[key].map{try Self.json($0)} ?? .null))
+            }
+            previous=frame.snapshot
+            return Transaction(id:frame.transaction.id,at:frame.transaction.at,changes:changes)
+        }
+    }
+    public func rendererReport() throws -> JSON {
+        var modes:[String:JSON]=[:]
+        for mode in ["light","dark"] {
+            var elements:[String:JSON]=[:]
+            for (id,e) in current.registry.elements {
+                let active=Set(renderedProperties(id,mode:mode))
+                var properties:[String:JSON]=[:]
+                for key in current.registry.components[e.component]?.properties.keys.sorted() ?? [] {
+                    let r=try resolution(id,key,mode:mode)
+                    var item:[String:JSON]=["configured":r.value,"applied":.bool(active.contains(key)),"origin":.string(r.origin),"tokens":.array(r.chain.map{.string($0)})]
+                    if active.contains(key) {
+                        if key=="icon" {item["effective"]=effectiveIcon(id,mode:mode).map{.string($0)} ?? .null}
+                        else if key=="animation_ms" {item["effective"] = .number(effectiveDuration(id,mode:mode))}
+                        else {item["effective"]=r.value}
+                    } else {item["reason"] = .string("not_rendered_or_inactive")}
+                    properties[key] = .object(item)
+                }
+                var item:[String:JSON]=["label":.string(Self.displayLabel(id,registry:current.registry)),"screen":.string(e.screen),"component":.string(e.component),"properties":.object(properties),"visibleInDemo":.bool(id != "home.cancel")]
+                if e.component=="taskrow" {item["completedIcon"]=effectiveIcon(id,mode:mode,completed:true).map{.string($0)} ?? .null;item["fixedAccessoryIcon"]=Self.iconAsset(named:"ellipsis").map{.string($0)} ?? .null}
+                if e.component=="navigation" {item["iconScope"] = .string("active_tab");item["otherTabIcons"] = .object(Dictionary(uniqueKeysWithValues:current.registry.screens.keys.filter{$0 != e.screen}.map{ key in (key,Self.defaultIconName(component:"navigation",screen:key).flatMap{Self.iconAsset(named:$0)}.map{JSON.string($0)} ?? .null)}))}
+                elements[id] = .object(item)
+            }
+            modes[mode] = .object(elements)
+        }
+        return .object(["schemaVersion":.string("1.0.0"),"kind":.string("resolved_renderer_contract_not_pixel_capture"),"modes":.object(modes),"runtimeLimitations":.array([.string("native_glass_depends_on_os_and_reduce_transparency"),.string("motion_depends_on_reduce_motion_and_preview_setting"),.string("demo_data_and_dynamic_text_not_exported")])])
+    }
     public static func validate(_ s: Snapshot) throws {
         let base = fixture()
         guard s.tokens.count <= 256, s.registry.elements == base.registry.elements, s.registry.screens == base.registry.screens, Set(s.registry.components.keys) == Set(base.registry.components.keys), Set(s.registry.variants.keys) == Set(base.registry.variants.keys) else { throw EngineError.invalid("Registry fora da cobertura do piloto") }
@@ -387,8 +494,14 @@ public struct Engine: Codable {
         case .token: guard let token=try resolution(id,p,mode:mode).chain.last else {throw EngineError.invalid("Propriedade sem token")}; try setToken(token,binding:binding,mode:mode == "dark" ? "dark":"default"); return
         case .component: s.registry.components[e.component]?.properties[p]?.binding=binding
         case .variant: guard let v=e.variant else {throw EngineError.invalid("Sem variante")}; s.registry.variants[v]?.properties[p]=binding
-        case .screen: s.overrides.removeAll{$0.scope == "screen" && $0.target == e.screen && $0.component == e.component && $0.variant == nil && $0.property == p}; s.overrides.append(.init(scope:"screen",target:e.screen,component:e.component,variant:nil,property:p,binding:binding))
-        case .element: s.overrides.removeAll{$0.scope == "element" && $0.target == id && $0.property == p}; s.overrides.append(.init(scope:"element",target:id,component:nil,variant:nil,property:p,binding:binding))
+        case .screen:
+            let next=Override(scope:"screen",target:e.screen,component:e.component,variant:nil,property:p,binding:binding)
+            if let index=s.overrides.firstIndex(where:{$0.scope=="screen" && $0.target==e.screen && $0.component==e.component && $0.variant==nil && $0.property==p}) {s.overrides[index]=next}
+            else {s.overrides.append(next)}
+        case .element:
+            let next=Override(scope:"element",target:id,component:nil,variant:nil,property:p,binding:binding)
+            if let index=s.overrides.firstIndex(where:{$0.scope=="element" && $0.target==id && $0.property==p}) {s.overrides[index]=next}
+            else {s.overrides.append(next)}
         }
         try commit(s)
     }
@@ -448,7 +561,7 @@ public struct Engine: Codable {
     public func baselineFiles() throws -> [String:Data] { try Engine().exportFiles() }
     public func exportFiles() throws -> [String:Data] {
         try Self.validate(current); let enc=JSONEncoder(); enc.outputFormatting=[.prettyPrinted,.sortedKeys,.withoutEscapingSlashes]
-        return ["manifest.json":try enc.encode(["schemaVersion":"1.0.0","appId":Self.appId,"platform":"ios","appVersion":Self.appVersion,"baselineId":Self.baselineId,"exportedAt":ISO8601DateFormatter().string(from:Date())]),"tokens.json":try enc.encode(current.tokens),"components.json":try enc.encode(current.registry),"overrides.json":try enc.encode(current.overrides),"changes.json":try enc.encode(past.map(\.transaction))]
+        return ["manifest.json":try enc.encode(["schemaVersion":"1.0.0","appId":Self.appId,"platform":"ios","appVersion":Self.appVersion,"baselineId":Self.baselineId,"exportedAt":ISO8601DateFormatter().string(from:Date())]),"tokens.json":try enc.encode(current.tokens),"components.json":try enc.encode(current.registry),"overrides.json":try enc.encode(current.overrides),"changes.json":try enc.encode(past.map(\.transaction)),"rendered.json":try enc.encode(rendererReport()),"semantic-changes.json":try enc.encode(semanticHistory())]
     }
 }
 

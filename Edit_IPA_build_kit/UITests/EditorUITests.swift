@@ -39,8 +39,37 @@ final class EditorUITests:XCTestCase {
         close.tap()
         XCTAssertFalse(close.exists)
         XCTAssertTrue(app.buttons["tab.settings"].exists)
-        XCTAssertFalse(app.staticTexts["INSPECTOR"].exists)
+        XCTAssertFalse(app.staticTexts["INSPETOR"].exists)
         let host=XCTAttachment(screenshot:app.screenshot())
         host.name="Host without editor";host.lifetime = .keepAlways;add(host)
+    }
+    func testIconAndConditionalControls() throws {
+        continueAfterFailure=false
+        let app=XCUIApplication()
+        app.launchArguments=["--ui-test","--ui-test-reset"]
+        app.launch()
+        app.buttons["tab.settings"].tap()
+        let open=app.buttons["editor.open"]
+        if !open.isHittable {app.swipeUp()}
+        XCTAssertTrue(open.waitForExistence(timeout:15))
+        open.tap()
+        let reminders=app.buttons["canvas.settings.preferences"]
+        XCTAssertTrue(reminders.waitForExistence(timeout:15))
+        reminders.tap()
+        app.buttons["Conteúdo"].tap()
+        let icon=app.buttons["property.icon"]
+        if !icon.isHittable {app.swipeUp()}
+        XCTAssertTrue(icon.waitForExistence(timeout:10))
+        icon.tap()
+        let choose=app.buttons["editor.icon.choose"]
+        XCTAssertTrue(choose.waitForExistence(timeout:10))
+        choose.tap()
+        let hidden=app.buttons["icon.hidden"]
+        XCTAssertTrue(hidden.waitForExistence(timeout:10))
+        hidden.tap()
+        XCTAssertFalse(app.buttons["property.icon_size"].exists)
+        XCTAssertTrue(app.buttons["editor.save"].exists)
+        app.buttons["editor.discard"].tap()
+        XCTAssertFalse(app.buttons["editor.save"].exists)
     }
 }

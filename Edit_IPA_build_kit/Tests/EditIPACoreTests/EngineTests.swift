@@ -87,4 +87,43 @@ final class EngineTests:XCTestCase {
         XCTAssertEqual(try draft.resolution("home.task2","radius").value,.number(27))
         XCTAssertEqual(try Engine.load(draft.saved()).current,draft.current)
     }
+    func testRenderedIconDefaultAndExplicitAbsence() throws {
+        var e=Engine()
+        XCTAssertEqual(e.effectiveIcon("settings.preferences"),Engine.iconAsset(named:"bell"))
+        XCTAssertNotNil(e.effectiveIcon("settings.preferences"))
+        XCTAssertTrue(e.renderedProperties("settings.preferences").contains("icon_size"))
+        for id in ["home.header","home.summary","home.task1","items.search","home.nav"] {XCTAssertNotNil(e.effectiveIcon(id))}
+        try e.edit(element:"settings.preferences",property:"icon",scope:.element,binding:.init(value:.string("hidden")))
+        XCTAssertNil(e.effectiveIcon("settings.preferences"))
+        XCTAssertFalse(e.renderedProperties("settings.preferences").contains("icon_size"))
+        XCTAssertNotNil(e.effectiveIcon("settings.preferences",original:true))
+        XCTAssertEqual(try Engine.load(e.saved()).current,e.current)
+        e.undo();XCTAssertNotNil(e.effectiveIcon("settings.preferences"))
+    }
+    func testRendererCountsAndInactiveProperties() throws {
+        var e=Engine()
+        XCTAssertEqual(e.uses("canvas.spacing").count,18)
+        XCTAssertEqual(e.renderedElementCount("canvas.spacing"),14)
+        XCTAssertFalse(e.renderedProperties("items.nav").contains("spacing"))
+        XCTAssertFalse(e.renderedProperties("items.nav").contains("glass_blur"))
+        try e.edit(element:"items.header",property:"animation_ms",scope:.element,binding:.init(value:.number(1)))
+        XCTAssertEqual(e.effectiveDuration("items.header"),0)
+        XCTAssertFalse(e.renderedProperties("items.header").contains("motion_curve"))
+        XCTAssertTrue(e.renderedProperties("home.header").contains("motion_curve"))
+    }
+    func testStableHistoryAndReport() throws {
+        var e=Engine()
+        try e.edit(element:"home.header",property:"animation_ms",scope:.element,binding:.init(value:.number(50)))
+        try e.edit(element:"items.header",property:"animation_ms",scope:.element,binding:.init(value:.number(100)))
+        try e.edit(element:"home.header",property:"animation_ms",scope:.element,binding:.init(value:.number(200)))
+        let stable=try e.semanticHistory()
+        XCTAssertEqual(stable.last?.changes.count,1)
+        XCTAssertEqual(stable.last?.changes.first?.path,"/by-id/element|home.header|-|-|animation_ms")
+        XCTAssertEqual(e.past.last?.transaction.changes.count,1)
+        let files=try e.exportFiles()
+        XCTAssertNotNil(files["rendered.json"])
+        XCTAssertNotNil(files["semantic-changes.json"])
+        let report=try JSONDecoder().decode(JSON.self,from:files["rendered.json"]!)
+        XCTAssertEqual(report,try e.rendererReport())
+    }
 }
